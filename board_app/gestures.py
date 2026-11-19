@@ -65,7 +65,7 @@ class Gesture:
     def update(self, pixel):
         point = self.view.mapToScene(pixel)
         if self.mode in ("brush", "highlighter"):
-            delta = point - self.item.pos()
+            delta = point - self.start
             pair = [bounded(delta.x()), bounded(delta.y())]
             if pair != self.points[-1]:
                 self.points.append(pair)
@@ -74,12 +74,12 @@ class Gesture:
             self.erase(point)
         elif self.mode == "resize":
             self.item.resize_from_corner(self.corner, point + self.offset, self.original)
-        elif self.mode == "marquee" and pixel != self.pixel:
+        elif self.mode == "marquee":
             rect = QRect(self.pixel, pixel).normalized()
             self.band.setGeometry(rect)
-            self.band.show()
+            self.band.setVisible(pixel != self.pixel)
             region = self.view.mapToScene(rect).boundingRect()
-            hits = set(self.scene.items(region))
+            hits = set(self.scene.items(region)) if pixel != self.pixel else set()
             for i in self.scene.by_id.values():
                 i.setSelected(i in self.initial or i in hits)
         elif self.mode == "move":

@@ -223,9 +223,6 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(controller.changes[-1], ([text.id, added.id], {stroke.id}))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 class ViewInteractionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -427,3 +424,34 @@ class ViewInteractionTests(unittest.TestCase):
         self.view.set_tool("eraser")
         self.click(self.p + QPoint(75, 25))
         self.assertEqual(len(self.view.scene().document().objects), 1)
+
+    def test_stationary_brush_beyond_coordinate_limit_is_a_dot(self):
+        from board_app.model import MAX_BOARD_NUMBER
+        self.view.centerOn(MAX_BOARD_NUMBER + 500, 0)
+        self.view.set_tool("brush")
+        self.click(self.p)
+        stroke = self.view.scene().document().objects[0]
+        self.assertEqual(stroke.x, MAX_BOARD_NUMBER)
+        self.assertEqual(stroke.payload["points"], [[0, 0]])
+
+    def test_collapsed_marquee_restores_initial_selection(self):
+        from PyQt6.QtCore import QPoint
+        self.view.set_tool("brush")
+        self.click(self.p)
+        self.click(self.q)
+        self.view.set_tool("select")
+        for mod in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier):
+            with self.subTest(mod=mod):
+                self.click(self.p)
+                first = self.view.scene().selectedItems()[0]
+                start = self.p - QPoint(8, 8)
+                self.qt.mousePress(self.target, self.left, mod, start)
+                self.qt.mouseMove(self.target, self.q + QPoint(8, 8))
+                self.assertEqual(len(self.view.scene().selectedItems()), 2)
+                self.qt.mouseRelease(self.target, self.left, mod, start)
+                expected = [first] if mod == Qt.KeyboardModifier.ShiftModifier else []
+                self.assertEqual(self.view.scene().selectedItems(), expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

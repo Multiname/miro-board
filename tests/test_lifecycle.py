@@ -153,3 +153,23 @@ class LifecycleTests(unittest.TestCase):
         self.assertTrue(self.window.open_document(self.file))
         self.assertEqual(self.scene.document(), expected)
         self.assertEqual(view.undo_stack.count(), 0)
+
+
+    def test_autosave_retries_after_temporary_write_failure_without_another_edit(self):
+        write = storage.save_session
+        failures = [OSError("temporary")]
+
+        def fail_once(*args):
+            if failures:
+                raise failures.pop()
+            return write(*args)
+
+        with patch.object(storage, "save_session", side_effect=fail_once):
+            self.scene.set_document(self.board)
+            QTest.qWait(1000)
+            self.assertIn("temporary", self.window.statusBar().currentMessage())
+            QTest.qWait(2300)
+        session = self.directory / "session.json"
+        self.assertTrue(session.exists())
+        self.assertEqual(storage.load_session(session), (self.board, None, True))
+        self.assertFalse(self.window.statusBar().currentMessage())

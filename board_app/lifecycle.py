@@ -9,6 +9,9 @@ from .model import BoardDocument
 
 
 BUTTON = QMessageBox.StandardButton
+AUTOSAVE_MS = 750
+FIRST_RETRY_MS = 1500
+MAX_RETRY_MS = 30_000
 BOARD_FILTER = "Доски (*.board);;Все файлы (*)"
 
 
@@ -21,7 +24,7 @@ class DocumentLifecycle:
         self._session_blocked = False
         self._session_timer = QTimer(self)
         self._session_timer.setSingleShot(True)
-        self._session_timer.setInterval(750)
+        self._retry_ms = FIRST_RETRY_MS
         self._session_timer.timeout.connect(self._autosave)
         self.view.scene().documentChanged.connect(self._document_changed)
         self.new_requested.connect(self.new_document)
@@ -51,7 +54,7 @@ class DocumentLifecycle:
     def _document_changed(self):
         self.dirty = self.view.scene().document() != self._saved_document
         self._set_title()
-        self._session_timer.start()
+        self._session_timer.start(AUTOSAVE_MS)
 
     def _install(self, document, source, dirty):
         self.view.scene().set_document(document)
@@ -74,7 +77,7 @@ class DocumentLifecycle:
 
     def _autosave(self):
         if self.view.interaction_active:
-            self._session_timer.start()
+            self._session_timer.start(AUTOSAVE_MS)
         else:
             self.flush_session()
 
@@ -86,7 +89,11 @@ class DocumentLifecycle:
         except (ValueError, OSError) as exc:
             self._recovery_error = f"Не удалось записать сессию {self.session_path}. {exc}"
             self.statusBar().showMessage(self._recovery_error)
+            if isinstance(exc, OSError):
+                self._session_timer.start(self._retry_ms)
+                self._retry_ms = min(2 * self._retry_ms, MAX_RETRY_MS)
             return False
+        self._retry_ms = FIRST_RETRY_MS
         if self._recovery_error:
             self.statusBar().clearMessage()
         self._recovery_error = ""
@@ -191,6 +198,7 @@ class DocumentLifecycle:
             if choice == BUTTON.Retry:
                 continue
             if choice == BUTTON.Save and self.save_as_document():
+                self._session_timer.stop()
                 event.accept()
             else:
                 event.ignore()

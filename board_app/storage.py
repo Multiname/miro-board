@@ -11,13 +11,17 @@ from .model import BoardDocument
 MAX_FILE_SIZE = 64 * 1024 * 1024
 
 
+def _reject_json_constant(token: str) -> None:
+    raise ValueError(f"Некорректная числовая константа JSON: {token}")
+
+
 def load_document(path: Path) -> BoardDocument:
     with path.open("rb") as source:
         contents = source.read(MAX_FILE_SIZE + 1)
     if len(contents) > MAX_FILE_SIZE:
         raise ValueError("Файл доски превышает допустимый размер.")
     try:
-        data = json.loads(contents.decode("utf-8"))
+        data = json.loads(contents.decode("utf-8"), parse_constant=_reject_json_constant)
     except (ValueError, RecursionError) as exc:
         raise ValueError("Файл доски должен содержать корректный JSON в UTF-8.") from exc
     return BoardDocument.from_dict(data)

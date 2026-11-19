@@ -45,6 +45,18 @@ class StorageTest(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         load_document(path)
 
+    def test_rejects_nonfinite_json_constants_in_ignored_fields(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "board.json"
+            for token in ("NaN", "Infinity", "-Infinity"):
+                with self.subTest(token=token):
+                    path.write_text(
+                        '{"version":1,"objects":[],"extra":' + token + '}',
+                        encoding="utf-8",
+                    )
+                    with self.assertRaises(ValueError):
+                        load_document(path)
+
     def test_rejects_oversized_load_and_save(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "board.json"

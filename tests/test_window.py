@@ -152,11 +152,34 @@ class WindowTest(unittest.TestCase):
         self.assertIn(self.text.id, self.scene.by_id)
         view.finish_interaction()
 
-    def test_reapplying_matching_preset_leaves_history_unchanged(self):
+    def test_brush_preset_leaves_selected_text_and_text_defaults_unchanged(self):
+        view = self.window.view
+        view.set_tool("brush")
+        self.window.properties.set_color("#123456")
+        self.window.properties.width.setValue(9)
+        self.window.save_current_preset("Пометки")
+        view.set_tool("select")
+        text_defaults = view.text_style.copy()
+        self.select(self.text, self.stroke)
+        self.window.properties.apply_preset.click()
+
+        self.assertEqual(self.payload(self.text), self.text.payload)
+        self.assertEqual(view.text_style, text_defaults)
+        self.assertEqual(self.payload(self.stroke),
+                         {**self.stroke.payload, "mode": "brush", "width": 9, "color": "#123456"})
+        self.assertEqual(view.undo_stack.count(), 1)
+
+    def test_matching_preset_preserves_redo_branch(self):
         self.select(self.stroke)
         self.window.save_current_preset("Текущая кисть")
+        self.window.properties.width.setValue(12)
+        self.window.undo_action.trigger()
+        self.assertTrue(self.window.view.undo_stack.canRedo())
+
         self.window.properties.apply_preset.click()
-        self.assertEqual(self.window.view.undo_stack.count(), 0)
+        self.assertTrue(self.window.view.undo_stack.canRedo())
+        self.window.redo_action.trigger()
+        self.assertEqual(self.payload(self.stroke)["width"], 12)
 
     def test_application_factory_sets_metadata(self):
         from board_app.__main__ import make_app

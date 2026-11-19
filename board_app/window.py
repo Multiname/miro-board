@@ -257,9 +257,10 @@ class MainWindow(QMainWindow):
 
     def apply_brush_preset(self, style):
         selected = self.view.scene().selectedItems()
-        if self.view.tool == "select" and any(isinstance(item, StrokeItem) for item in selected):
-            self.view.apply_style(style)
-        else:
+        selected_strokes = self.view.tool == "select" and any(
+            isinstance(item, StrokeItem) for item in selected
+        )
+        if not selected_strokes:
             self.view.set_tool(style["mode"])
-            self.view.apply_style(style)
+        self.view.apply_style(style, strokes_only=True)
         self.properties.refresh()

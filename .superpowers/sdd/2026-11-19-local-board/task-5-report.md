@@ -18,3 +18,11 @@ Implemented on feature/local-board, starting from aa6ee5e.
 The review grab is stored at C:/Users/MineF/.codex/visualizations/2026/11/19/01a1f37b-98d8-7300-bb04-9af31f236162/local-board-window-review.png.
 
 Lifecycle tests can use the four file actions listed above, trigger undo_action/redo_action, and read the selection_status and zoom_status labels. The other public action attributes are import_action, tool_actions (mapping tool key to action), front_action, back_action, grid_action, grid_snap_action and object_snap_action. Formatting controls live on window.properties as color, font_size, alignment, bold, italic, underline, width, mode, presets, apply_preset and save_preset. Programmatic color then goes through properties.set_color(hex_string).
+
+## Review round 1
+
+Named brush presets now apply only stroke properties, including when selected strokes and text share a selection. The shared color picker still colors both supported types. The view compares the original and styled document before pushing a command, so an unchanged style preserves the redo branch.
+
+- RED: QT_QPA_PLATFORM=offscreen .venv/Scripts/python.exe -m unittest tests.test_window ran 11 tests with 2 failures. A brush preset recolored the selected text and applying a matching preset after undo cleared the redo branch.
+- GREEN: tests.test_window and tests.test_canvas ran 35 tests with OK. .venv/Scripts/python.exe -m unittest discover ran 51 tests with OK. git diff --cached --check passed.
+- The property spin boxes retain three decimals of display precision. Imported positive widths below 0.0005 still round to the mixed-value sentinel.

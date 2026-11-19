@@ -197,16 +197,18 @@ class BoardView(QGraphicsView):
             return super().keyPressEvent(event)
         event.accept()
 
-    def apply_style(self, properties):
+    def apply_style(self, properties, *, strokes_only=False):
         self.finish_interaction()
         before = self.scene().document().objects
         text_props = {k: v for k, v in properties.items() if k in self.text_style}
         stroke_props = {k: v for k, v in properties.items() if k in ("color", "width", "mode")}
         selected = self.scene().selectedItems()
-        text_targets = [i for i in selected if isinstance(i, TextItem) and self.tool in ("select", "text")]
+        text_targets = []
+        if not strokes_only and self.tool in ("select", "text"):
+            text_targets = [item for item in selected if isinstance(item, TextItem)]
         stroke_targets = [i for i in selected if isinstance(i, StrokeItem) and self.tool == "select"]
         staged = []
-        if self.tool == "text" or text_targets:
+        if not strokes_only and (self.tool == "text" or text_targets):
             style = dict(self.text_style, **text_props)
             BoardDocument([ObjectData("text", payload=dict(style, text=""))]).to_dict()
             self.text_style.update(text_props)
@@ -224,8 +226,10 @@ class BoardView(QGraphicsView):
             staged.append(obj)
         if staged:
             BoardDocument(staged).to_dict()
-            after = {obj.id: obj for obj in staged}
-            self.undo_stack.push(DocumentCommand(self.scene(), before, [after.get(o.id, o) for o in before], "Оформление"))
+            changes = {obj.id: obj for obj in staged}
+            after = [changes.get(obj.id, obj) for obj in before]
+            if before != after:
+                self.undo_stack.push(DocumentCommand(self.scene(), before, after, "Оформление"))
 
     def add_image(self, path: Path):
         self.finish_interaction()

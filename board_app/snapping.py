@@ -1,7 +1,8 @@
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterator
 from dataclasses import dataclass
 from itertools import chain, combinations, product
-from math import isfinite
+from math import isfinite, ulp
 
 from PyQt6.QtCore import QLineF, QRectF
 
@@ -63,7 +64,7 @@ def _project(rect: QRectF, horizontal: bool) -> _Projection:
 
 
 def _object_candidates(
-    moving: _Projection, neighbors: list[_Projection]
+    moving: _Projection, neighbors: list[_Projection], pair_index=None, tolerance=0.0
 ) -> Iterator[_Candidate]:
     relevant = []
     for neighbor in neighbors:
@@ -81,7 +82,9 @@ def _object_candidates(
         yield _Candidate(target - moving.along.center, 0, alignment=(target, neighbor.across))
 
     width = moving.along.end - moving.along.start
-    for first, second in combinations(sorted(relevant), 2):
+    pairs = (combinations(sorted(relevant), 2) if pair_index is None
+             else pair_index.pairs(moving, relevant, tolerance))
+    for first, second in pairs:
         left, right = first.along, second.along
         across = moving.across.overlap(first.across).overlap(second.across)
         gap = right.start - left.end
@@ -115,8 +118,9 @@ def _choose(
     neighbors: list[_Projection],
     tolerance: float,
     grid_step: float | None,
+    pair_index=None,
 ) -> _Candidate:
-    candidates = _object_candidates(moving, neighbors)
+    candidates = _object_candidates(moving, neighbors, pair_index, tolerance)
     if grid_step is not None:
         start = moving.along.start
         grid_delta = round(start / grid_step) * grid_step - start
@@ -134,6 +138,65 @@ def _choose(
     )
 
 
+class _AxisIndex:
+    """Find right neighbors that can produce a gap target inside tolerance."""
+
+    def __init__(self, neighbors):
+        self.neighbors = neighbors
+        self.by_start = sorted(neighbors, key=lambda n: n.along.start)
+        self.starts = [n.along.start for n in self.by_start]
+        self.by_sum = sorted(neighbors, key=lambda n: n.along.start + n.along.end)
+        self.sums = [n.along.start + n.along.end for n in self.by_sum]
+
+    def pairs(self, moving, relevant, tolerance):
+        start = moving.along.start
+        width = moving.along.end - start
+        for left in relevant:
+            # Solve each of the three equal-gap equations for the right
+            # neighbor's start (before/middle), or its start + end (after).
+            before = left.along.start + left.along.end - width - start
+            middle = 2 * start - left.along.end + width
+            after = start + left.along.end
+            for keys, neighbors, target, radius in (
+                (self.starts, self.by_start, before, tolerance),
+                (self.starts, self.by_start, middle, 2 * tolerance),
+                (self.sums, self.by_sum, after, tolerance),
+            ):
+                # Widen only the search bounds for floating-point reassociation.
+                # The original candidate check still enforces exact tolerance.
+                padding = 8 * ulp(max(abs(start), abs(left.along.start),
+                                      abs(left.along.end), width, abs(target), radius, 1))
+                low = bisect_left(keys, target - radius - padding)
+                high = bisect_right(keys, target + radius + padding)
+                for right in neighbors[low:high]:
+                    if right.along.start > left.along.end:
+                        yield left, right
+
+
+class SnapIndex:
+    """Per-gesture sorted neighbor projections, shared by successive moves."""
+
+    def __init__(self, neighbors):
+        self.axes = [_AxisIndex([_project(rect.normalized(), horizontal) for rect in neighbors])
+                     for horizontal in (True, False)]
+
+    def snap(self, moving, scale, grid, objects, grid_step=20):
+        return _snap_axes(moving, scale, grid, grid_step,
+                          [(index.neighbors if objects else [], index) for index in self.axes])
+
+
+def _snap_axes(moving, scale, grid, grid_step, neighbors_by_axis):
+    if not isfinite(scale) or scale <= 0:
+        return SnapResult(0, 0, [])
+    step = grid_step if grid and isfinite(grid_step) and grid_step > 0 else None
+    bounds = moving.normalized()
+    axes = [_project(bounds, horizontal) for horizontal in (True, False)]
+    x, y = [_choose(axis, neighbors, SCREEN_TOLERANCE / scale, step, index)
+            for axis, (neighbors, index) in zip(axes, neighbors_by_axis)]
+    guides = x.guides(axes[0].across, y.delta, True) + y.guides(axes[1].across, x.delta, False)
+    return SnapResult(x.delta, y.delta, guides)
+
+
 def snap(
     moving: QRectF,
     neighbors: list[QRectF],
@@ -147,15 +210,7 @@ def snap(
     Pass the union of the selected objects for a group drag and omit them from
     neighbors. Grid snapping uses the top-left corner of the moving bounds.
     """
-    if not isfinite(scale) or scale <= 0:
-        return SnapResult(0, 0, [])
-    step = grid_step if grid and isfinite(grid_step) and grid_step > 0 else None
-    bounds = moving.normalized()
     others = [neighbor.normalized() for neighbor in neighbors] if objects else []
-    x_bounds = _project(bounds, True)
-    y_bounds = _project(bounds, False)
-    tolerance = SCREEN_TOLERANCE / scale
-    x = _choose(x_bounds, [_project(other, True) for other in others], tolerance, step)
-    y = _choose(y_bounds, [_project(other, False) for other in others], tolerance, step)
-    guides = x.guides(x_bounds.across, y.delta, True) + y.guides(y_bounds.across, x.delta, False)
-    return SnapResult(x.delta, y.delta, guides)
+    projections = [([_project(other, horizontal) for other in others], None)
+                   for horizontal in (True, False)]
+    return _snap_axes(moving, scale, grid, grid_step, projections)

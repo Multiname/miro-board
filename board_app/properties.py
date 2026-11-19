@@ -103,6 +103,14 @@ class PropertyPanel(QWidget):
         editor.valueChanged.connect(lambda value: self._apply(key, value) if value > 0 else self.refresh())
         return editor
 
+    @staticmethod
+    def _show_number(editor, value):
+        # A positive imported value can round to the spin box minimum. Keep its
+        # exact display there, and reserve the mixed label for an actual mix.
+        minimum_text = "Разные" if value is None else str(value)
+        editor.setSpecialValueText(minimum_text)
+        editor.setValue(value or 0)
+
     def _choice(self, key, options):
         editor = QComboBox()
         editor.setPlaceholderText("Разные")
@@ -163,9 +171,9 @@ class PropertyPanel(QWidget):
         with ExitStack() as blockers:
             for control in self._controls:
                 blockers.enter_context(QSignalBlocker(control))
-            self.font_size.setValue(self._common(texts, "font_size") or 0)
+            self._show_number(self.font_size, self._common(texts, "font_size"))
             self.alignment.setCurrentIndex(self.alignment.findData(self._common(texts, "alignment")))
-            self.width.setValue(self._common(strokes, "width") or 0)
+            self._show_number(self.width, self._common(strokes, "width"))
             self.mode.setCurrentIndex(self.mode.findData(self._common(strokes, "mode")))
             for _, key in TEXT_STYLES:
                 checkbox = getattr(self, key)

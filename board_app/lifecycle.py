@@ -27,6 +27,7 @@ class DocumentLifecycle:
         self._retry_ms = FIRST_RETRY_MS
         self._session_timer.timeout.connect(self._autosave)
         self.view.scene().documentChanged.connect(self._document_changed)
+        self.view.editingTextChanged.connect(self._document_changed)
         self.new_requested.connect(self.new_document)
         self.open_requested.connect(self.open_document)
         self.save_requested.connect(self.save_document)
@@ -44,7 +45,7 @@ class DocumentLifecycle:
             self.statusBar().showMessage(self._recovery_error)
 
     def _check_path(self, path):
-        if path.resolve() in (self.session_path.resolve(), self.presets_path.resolve()):
+        if path.resolve() in (self.session_path.resolve(), self.presets_path.resolve(), self.lock_path.resolve()):
             raise ValueError("Выберите файл вне служебных файлов сессии и пресетов.")
 
     def _set_title(self):
@@ -76,13 +77,13 @@ class DocumentLifecycle:
             self._center_on_show = False
 
     def _autosave(self):
-        if self.view.interaction_active:
+        if self.view.gesture_active:
             self._session_timer.start(AUTOSAVE_MS)
         else:
-            self.flush_session()
+            self._write_session(self.view.scene().document(), self.current_path, self.dirty)
 
     def _write_session(self, document, source, dirty):
-        if self._session_blocked:
+        if self._session_blocked or not self.session_lock.isLocked():
             return False
         try:
             storage.save_session(self.session_path, document, source, dirty)
@@ -182,13 +183,18 @@ class DocumentLifecycle:
         return True
 
     def closeEvent(self, event):
+        if not self.session_lock.isLocked():
+            event.accept()
+            return
         self.view.finish_interaction()
         if self._session_blocked and not self.dirty:
             self._session_timer.stop()
+            self.session_lock.unlock()
             event.accept()
             return
         while True:
             if self._allow_session_replacement() and self.flush_session():
+                self.session_lock.unlock()
                 event.accept()
                 return
             choice = QMessageBox.warning(
@@ -199,6 +205,7 @@ class DocumentLifecycle:
                 continue
             if choice == BUTTON.Save and self.save_as_document():
                 self._session_timer.stop()
+                self.session_lock.unlock()
                 event.accept()
             else:
                 event.ignore()

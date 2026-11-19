@@ -32,6 +32,8 @@ class LifecycleTests(unittest.TestCase):
         self.assertTrue(self.window.save_document(self.file))
         self.scene.set_document(self.board)
         QTest.qWait(950)
+        self.assertEqual(storage.load_session(self.window.session_path)[0], self.board)
+        self.window.close()
         restored = MainWindow(self.directory)
         self.addCleanup(restored.close)
         self.assertEqual(restored.view.scene().document(), self.board)
@@ -39,6 +41,35 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(restored.current_path, self.file)
         self.assertEqual(storage.load_document(self.file), BoardDocument())
         self.assertEqual(restored.view.undo_stack.count(), 0)
+
+    def test_second_launch_cannot_overwrite_first_session(self):
+        with self.assertRaises(OSError):
+            MainWindow(self.directory)
+        self.scene.set_document(self.board)
+        self.window.close()
+        self.assertEqual(storage.load_session(self.window.session_path)[0], self.board)
+
+    def test_live_text_is_recoverable_as_one_history_action(self):
+        self.scene.set_document(self.board)
+        self.window.save_document(self.file)
+        item = self.scene.by_id[self.board.objects[0].id]
+        view = self.window.view
+        view._edit(item, self.scene.document().objects)
+        item.textCursor().insertText("draft")
+        QTest.qWait(950)
+        self.assertEqual(storage.load_session(self.window.session_path),
+                         (self.scene.document(), self.file, True))
+        self.assertTrue(item.editing)
+        view.undo()
+        self.assertEqual(self.scene.document(), self.board)
+        self.assertFalse(self.window.dirty)
+        view.redo()
+        self.assertTrue(item.toPlainText().startswith("draft"))
+        self.assertEqual(view.undo_stack.count(), 0)
+        view.finish_interaction()
+        self.assertEqual(view.undo_stack.count(), 1)
+        view.undo()
+        self.assertFalse(self.window.dirty)
 
     def test_close_and_new_flush_before_timer(self):
         self.scene.set_document(self.board)
@@ -48,6 +79,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(other.view.scene().document(), self.board)
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Discard):
             self.assertTrue(other.new_document())
+        other.close()
         fresh = MainWindow(self.directory)
         self.addCleanup(fresh.close)
         self.assertEqual(fresh.view.scene().document(), BoardDocument())
@@ -89,6 +121,7 @@ class LifecycleTests(unittest.TestCase):
 
     def test_damaged_recovery_preserved_after_cancel_and_separate_save(self):
         path = self.directory / "session.json"
+        self.window.close()
         path.write_bytes(b"broken")
         other = MainWindow(self.directory)
         other.view.scene().set_document(self.board)

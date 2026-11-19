@@ -76,6 +76,16 @@ class WindowTest(unittest.TestCase):
         self.assertEqual(panel.color.text(), "Разные")
         self.assertEqual(self.window.view.undo_stack.count(), 0)
 
+    def test_tiny_uniform_width_survives_refresh(self):
+        self.stroke.payload["width"] = 1e-9
+        self.scene.set_document(self.document)
+        self.select(self.stroke)
+        panel = self.window.properties
+        self.assertEqual(float(panel.width.cleanText().replace(",", ".")), 1e-9)
+        panel.width.interpretText()
+        self.assertEqual(self.payload(self.stroke)["width"], 1e-9)
+        self.assertEqual(self.window.view.undo_stack.count(), 0)
+
     def test_named_preset_restored_and_applied_to_drawing_defaults(self):
         from board_app.window import MainWindow
 
@@ -84,6 +94,7 @@ class WindowTest(unittest.TestCase):
         self.window.properties.width.setValue(13)
         self.window.properties.set_color("#010203")
         self.window.save_current_preset("Заметки")
+        self.window.close()
         reopened = MainWindow(self.data_dir)
         self.addCleanup(reopened.close)
         reopened.view.set_tool("brush")

@@ -3,7 +3,7 @@
 import sys
 
 from PyQt6.QtCore import QLibraryInfo, QTranslator
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from .window import MainWindow
 
@@ -23,7 +23,11 @@ def make_app():
 
 def main():
     app = make_app()
-    window = MainWindow()
+    try:
+        window = MainWindow()
+    except OSError as exc:
+        QMessageBox.warning(None, "Не удалось открыть доску", str(exc))
+        return 1
     window.show()
     return app.exec()
 

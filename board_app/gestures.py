@@ -5,7 +5,7 @@ from PyQt6.QtWidgets import QRubberBand
 
 from board_app.items import ImageItem, StrokeItem, item_to_data
 from board_app.model import MAX_BOARD_NUMBER, ObjectData
-from board_app.snapping import snap
+from board_app.snapping import SnapIndex
 
 
 def bounded(value):
@@ -59,7 +59,8 @@ class Gesture:
         self.bounds = QRectF()
         for i in self.origins:
             self.bounds = self.bounds.united(i.sceneBoundingRect())
-        self.neighbors = [i.sceneBoundingRect() for i in self.scene.by_id.values() if i not in self.origins]
+        self.snap_index = SnapIndex([i.sceneBoundingRect() for i in self.scene.by_id.values()
+                                    if i not in self.origins])
         self.dragged = False
 
     def update(self, pixel):
@@ -90,7 +91,7 @@ class Gesture:
 
     def move(self, delta):
         view = self.view
-        result = snap(self.bounds.translated(delta), self.neighbors, view.zoom, view.grid_snap, view.object_snap)
+        result = self.snap_index.snap(self.bounds.translated(delta), view.zoom, view.grid_snap, view.object_snap)
         dx = delta.x() + result.dx
         dy = delta.y() + result.dy
         xs = [p.x() for p in self.origins.values()]

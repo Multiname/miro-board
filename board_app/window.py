@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from PyQt6.QtCore import QStandardPaths, Qt, pyqtSignal
+from PyQt6.QtCore import QLockFile, QStandardPaths, Qt, pyqtSignal
 from PyQt6.QtGui import QAction, QActionGroup
 from PyQt6.QtWidgets import (
     QCheckBox, QDockWidget, QFileDialog, QFrame, QGroupBox, QInputDialog, QLabel,
@@ -54,6 +54,13 @@ class MainWindow(DocumentLifecycle, QMainWindow):
         self.data_dir = Path(data_dir) if data_dir is not None else Path(
             QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation)
         )
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.lock_path = self.data_dir / "session.lock"
+        self.session_lock = QLockFile(str(self.lock_path))
+        self.session_lock.setStaleLockTime(0)
+        if not self.session_lock.tryLock(0):
+            raise OSError(f"Не удалось заблокировать каталог {self.data_dir}. "
+                          "Закройте другое окно доски или проверьте права записи.")
         self.current_path: Path | None = None
         self.presets_path = self.data_dir / "presets.json"
         self.presets = []

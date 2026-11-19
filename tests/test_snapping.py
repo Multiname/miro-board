@@ -41,12 +41,15 @@ class SnappingTests(unittest.TestCase):
                     result = snap(rect(moving_start), [rect(0), rect(60)], 1, False, True)
                     self.assertEqual(getattr(result, f"d{axis}"), correction)
                     gaps = [
-                        guide.length()
+                        guide
                         for guide in result.guides
                         if (guide.dy() == 0 if axis == "x" else guide.dx() == 0)
                     ]
-                    expected_gap = 20 if moving_start == 29 else 50
-                    self.assertEqual(gaps, [expected_gap, expected_gap])
+                    endpoints = {29: [(10, 30), (40, 60)], 119: [(10, 60), (70, 120)],
+                                 -62: [(-50, 0), (10, 60)]}[moving_start]
+                    expected = [QLineF(a, 5, b, 5) if axis == "x" else QLineF(5, a, 5, b)
+                                for a, b in endpoints]
+                    self.assertEqual(gaps, expected)
 
     def test_equal_gaps_rejects_overlapping_pairs(self):
         moving = QRectF(20, 0, 13, 10)
@@ -61,6 +64,17 @@ class SnappingTests(unittest.TestCase):
         self.assertEqual(result.dx, 0)
         result = snap(QRectF(9, 90, 10, 10), [QRectF(0, 0, 10, 10)], 1, False, True)
         self.assertEqual((result.dx, result.dy), (0, 0))
+
+    def test_index_matches_reference_across_drag(self):
+        from board_app.snapping import SnapIndex
+
+        bounds = QRectF(0, 0, 9, 12)
+        neighbors = [QRectF(i * 7, i % 4 * 3, 3 + i % 5, 8) for i in range(14)]
+        index = SnapIndex(list(reversed(neighbors)))
+        for x in range(-20, 120, 3):
+            moving = bounds.translated(x, x % 23 - 6)
+            self.assertEqual(index.snap(moving, 1.3, True, True),
+                             snap(moving, neighbors, 1.3, True, True))
 
     def test_screen_tolerance(self):
         moving = QRectF(3, 4, 5, 5)

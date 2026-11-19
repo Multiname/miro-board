@@ -16,6 +16,7 @@ from board_app.storage import MAX_FILE_SIZE
 
 
 class BoardView(QGraphicsView):
+    editingTextChanged = pyqtSignal()
     toolChanged = pyqtSignal(str)
     zoomChanged = pyqtSignal(float)
 
@@ -65,6 +66,10 @@ class BoardView(QGraphicsView):
     def interaction_active(self):
         return self._gesture is not None or self._editor is not None
 
+    @property
+    def gesture_active(self):
+        return self._gesture is not None
+
     def finish_interaction(self):
         if self._gesture is not None:
             self._gesture.finish()
@@ -76,14 +81,19 @@ class BoardView(QGraphicsView):
         self.scene().clearSelection()
         item.setSelected(True)
         self._editor = item
+        changed = self.editingTextChanged.emit
+
         def finished():
+            item.document().contentsChanged.disconnect(changed)
             self._editor = None
             item.edit_finished.disconnect(finished)
             if new and not item.toPlainText():
                 self.scene().remove(item)
+                changed()
             self.commit(before, "Ввод текста")
         item.edit_finished.connect(finished)
         item.begin_edit()
+        item.document().contentsChanged.connect(changed)
 
     def undo(self):
         if self._editor is not None:

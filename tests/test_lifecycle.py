@@ -93,8 +93,13 @@ class LifecycleTests(unittest.TestCase):
         other = MainWindow(self.directory)
         other.view.scene().set_document(self.board)
         self.assertFalse(other.flush_session())
-        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No):
+        with patch.object(QMessageBox, "question", side_effect=[
+            QMessageBox.StandardButton.Discard, QMessageBox.StandardButton.No,
+        ]) as questions:
             self.assertFalse(other.new_document())
+        self.assertEqual([call.args[1] for call in questions.call_args_list],
+                         ["Изменения доски", "Восстановление сессии"])
+        self.assertEqual(path.read_bytes(), b"broken")
         self.assertTrue(other.save_document(self.file))
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No), patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Cancel):
             self.assertTrue(other.close())

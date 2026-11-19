@@ -1,5 +1,7 @@
 """Graphics items for the objects stored in a board document."""
 
+from math import ulp
+
 from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QTextOption
 from PyQt6.QtWidgets import (
@@ -207,15 +209,35 @@ class ImageItem(QGraphicsItem):
         direction_y = 2 * vertical - 1
         dragged_width = direction_x * (scene_pos.x() - fixed_x)
         dragged_height = direction_y * (scene_pos.y() - fixed_y)
-        scale = (dragged_width * width + dragged_height * height) / (width ** 2 + height ** 2)
-        min_scale = min(1.0, self.HANDLE_SIZE / min(width, height))
-        max_scale = MAX_BOARD_NUMBER / max(width, height)
-        scale = min(max_scale, max(min_scale, scale))
-        width *= scale
-        height *= scale
+        original_span = max(width, height)
+        relative_width = width / original_span
+        relative_height = height / original_span
+        span = (dragged_width * relative_width + dragged_height * relative_height) / (
+            relative_width ** 2 + relative_height ** 2
+        )
+
+        min_span = original_span
+        if min(width, height) >= self.HANDLE_SIZE:
+            min_span = self.HANDLE_SIZE / min(relative_width, relative_height)
+        max_span = MAX_BOARD_NUMBER
+        for corner_side, position, size, relative_size in (
+            (horizontal, original.x, width, relative_width),
+            (vertical, original.y, height, relative_height),
+        ):
+            if not corner_side and relative_size:
+                min_size = (position - MAX_BOARD_NUMBER) + size
+                max_size = (position + MAX_BOARD_NUMBER) + size
+                min_span = max(min_span, min_size / relative_size)
+                max_span = min(max_span, max_size / relative_size)
+        span = min(max_span, max(min_span, span))
+
+        new_width = max(ulp(0.0), span * relative_width)
+        new_height = max(ulp(0.0), span * relative_height)
+        x = original.x + (1 - horizontal) * (width - new_width)
+        y = original.y + (1 - vertical) * (height - new_height)
         self.prepareGeometryChange()
-        self._rect.setSize(QRectF(0, 0, width, height).size())
-        self.setPos(fixed_x - (1 - horizontal) * width, fixed_y - (1 - vertical) * height)
+        self._rect.setRect(0, 0, new_width, new_height)
+        self.setPos(min(MAX_BOARD_NUMBER, max(-MAX_BOARD_NUMBER, x)), min(MAX_BOARD_NUMBER, max(-MAX_BOARD_NUMBER, y)))
         self._position_handles()
         self.update()
 

@@ -152,6 +152,46 @@ class CanvasItemTest(unittest.TestCase):
         self.assertEqual(resized.id, original.id)
         self.assertEqual(resized.payload["data"], original.payload["data"])
 
+    def test_image_resize_respects_minimum_document_coordinates(self):
+        data = self.objects["image"]
+        for x, y, pointer in (
+            (-1_000_000, 20, QPointF(-1_000_040, 0)),
+            (10, -1_000_000, QPointF(-30, -1_000_020)),
+        ):
+            with self.subTest(x=x, y=y):
+                original = replace(
+                    data, x=x, y=y, payload={**data.payload, "width": 40, "height": 20},
+                )
+                item = make_item(original)
+                item.resize_from_corner("top_left", pointer, original)
+                resized = item_to_data(item)
+                self.assertEqual(resized, original)
+                self.assertEqual(
+                    BoardDocument.from_dict(BoardDocument([resized]).to_dict()).objects,
+                    [resized],
+                )
+
+    def test_image_resize_respects_maximum_document_coordinates(self):
+        data = self.objects["image"]
+        for x, y in ((1_000_000, 20), (10, 1_000_000)):
+            with self.subTest(x=x, y=y):
+                original = replace(
+                    data, x=x, y=y, payload={**data.payload, "width": 40, "height": 20},
+                )
+                item = make_item(original)
+                item.resize_from_corner("top_left", QPointF(x + 20, y + 10), original)
+                self.assertEqual(item_to_data(item), original)
+
+    def test_image_resize_supports_a_tiny_but_valid_original(self):
+        data = self.objects["image"]
+        original = replace(data, payload={**data.payload, "width": 1e-200, "height": 2e-200})
+        item = make_item(original)
+        item.resize_from_corner("bottom_right", QPointF(original.x + 10, original.y + 20), original)
+        resized = item_to_data(item)
+        self.assertEqual((resized.x, resized.y), (original.x, original.y))
+        self.assertAlmostEqual(resized.payload["width"], 10)
+        self.assertAlmostEqual(resized.payload["height"], 20)
+
 
 class MemoryController:
     def __init__(self, objects):
@@ -159,7 +199,7 @@ class MemoryController:
         self.changes = []
 
     def replace_objects(self, objects, removed_ids):
-        self.changes.append(({obj.id for obj in objects}, set(removed_ids)))
+        self.changes.append(([obj.id for obj in objects], set(removed_ids)))
         for object_id in removed_ids:
             del self.objects[object_id]
         self.objects.update((obj.id, obj) for obj in objects)
@@ -174,13 +214,13 @@ class HistoryTest(unittest.TestCase):
         stack = QUndoStack()
         stack.push(DocumentCommand(controller, [text, stroke, image], [moved, added, image], "Изменение"))
         self.assertEqual(controller.objects, {text.id: moved, image.id: image, added.id: added})
-        self.assertEqual(controller.changes[-1], ({text.id, added.id}, {stroke.id}))
+        self.assertEqual(controller.changes[-1], ([text.id, added.id], {stroke.id}))
         stack.undo()
         self.assertEqual(controller.objects, {text.id: text, stroke.id: stroke, image.id: image})
-        self.assertEqual(controller.changes[-1], ({text.id, stroke.id}, {added.id}))
+        self.assertEqual(controller.changes[-1], ([text.id, stroke.id], {added.id}))
         stack.redo()
         self.assertEqual(controller.objects, {text.id: moved, image.id: image, added.id: added})
-        self.assertEqual(controller.changes[-1], ({text.id, added.id}, {stroke.id}))
+        self.assertEqual(controller.changes[-1], ([text.id, added.id], {stroke.id}))
 
 
 if __name__ == "__main__":

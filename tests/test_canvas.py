@@ -225,3 +225,205 @@ class HistoryTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class ViewInteractionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        from board_app.canvas import BoardView
+        from PyQt6.QtCore import QPoint
+        from PyQt6.QtTest import QTest
+        self.view = BoardView()
+        self.view.resize(600, 400)
+        self.view.show()
+        QApplication.processEvents()
+        self.addCleanup(self.view.close)
+        self.target = self.view.viewport()
+        self.p = QPoint(100, 100)
+        self.q = QPoint(160, 140)
+        self.qt = QTest
+        self.left = Qt.MouseButton.LeftButton
+
+    def click(self, point, modifier=Qt.KeyboardModifier.NoModifier):
+        self.qt.mouseClick(self.target, self.left, modifier, point)
+
+    def drag(self, a, b, button=None):
+        button = button or self.left
+        self.qt.mousePress(self.target, button, pos=a)
+        self.qt.mouseMove(self.target, b)
+        self.qt.mouseRelease(self.target, button, pos=b)
+
+    def test_stroke_eraser_and_pan(self):
+        for tool in ("brush", "highlighter"):
+            self.view.set_tool(tool)
+            before = self.view.mapToScene(self.p)
+            self.drag(self.p, self.q, Qt.MouseButton.MiddleButton)
+            self.assertNotEqual(before, self.view.mapToScene(self.p))
+        self.view.set_tool("brush")
+        self.click(self.p)
+        self.click(self.q)
+        self.click((self.p + self.q) / 2)
+        objects = self.view.scene().document().objects
+        self.assertEqual(len(objects), 3)
+        self.view.set_tool("eraser")
+        self.drag(self.p, self.q)
+        self.assertEqual(self.view.scene().document().objects, [])
+        self.assertEqual(self.view.undo_stack.count(), 4)
+        self.view.undo_stack.undo()
+        self.assertEqual(self.view.scene().document().objects, objects)
+
+    def test_selection_move_marquee_and_escape(self):
+        from PyQt6.QtCore import QPoint
+        self.view.set_tool("brush")
+        self.click(self.p)
+        self.click(self.q)
+        self.view.set_tool("select")
+        self.click(self.p)
+        self.click(self.q, Qt.KeyboardModifier.ShiftModifier)
+        self.assertEqual(len(self.view.scene().selectedItems()), 2)
+        before = self.view.scene().document()
+        self.drag(self.p, self.p + QPoint(23, 19))
+        self.assertEqual(self.view.undo_stack.count(), 3)
+        self.view.undo_stack.undo()
+        self.assertEqual(before, self.view.scene().document())
+        self.click(self.q + QPoint(40, 40))
+        self.assertFalse(self.view.scene().selectedItems())
+        self.drag(self.p - QPoint(10, 10), self.q + QPoint(10, 10))
+        self.assertEqual(len(self.view.scene().selectedItems()), 2)
+        self.qt.keyClick(self.view, Qt.Key.Key_Escape)
+        self.assertFalse(self.view.scene().selectedItems())
+
+    def test_text_local_keys_then_tool_commit(self):
+        self.view.set_tool("text")
+        self.click(self.p)
+        self.qt.keyClicks(self.view, "abc")
+        self.qt.keyClick(self.view, Qt.Key.Key_Home)
+        self.qt.keyClick(self.view, Qt.Key.Key_Delete)
+        self.assertEqual(self.view.scene().document().objects[0].payload["text"], "bc")
+        self.qt.keyClick(self.view, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(self.view.scene().document().objects[0].payload["text"], "abc")
+        self.view.set_tool("brush")
+        self.assertEqual(self.view.undo_stack.count(), 1)
+        self.view.undo_stack.undo()
+        self.assertFalse(self.view.scene().document().objects)
+
+
+    def test_zoom_anchor_and_limits(self):
+        from PyQt6.QtCore import QPoint
+        from PyQt6.QtGui import QWheelEvent
+        def wheel(amount):
+            event = QWheelEvent(QPointF(self.p), QPointF(self.target.mapToGlobal(self.p)),
+                QPoint(), QPoint(0, amount), Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                Qt.ScrollPhase.NoScrollPhase, False)
+            QApplication.sendEvent(self.target, event)
+        original = self.view.mapToScene(self.p)
+        wheel(120)
+        self.assertGreater(self.view.zoom, 1)
+        self.assertLess((self.view.mapToScene(self.p) - original).manhattanLength(), 2)
+        wheel(120 * 50)
+        self.assertAlmostEqual(self.view.zoom, 8)
+        wheel(-120 * 50)
+        self.assertAlmostEqual(self.view.zoom, .1)
+
+    def test_mixed_selection_erase_style_layer_and_image_resize(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from PyQt6.QtCore import QPoint
+        scene = self.view.scene()
+        self.view.set_tool("text")
+        self.click(self.p)
+        self.qt.keyClicks(self.view, "text")
+        self.view.set_tool("brush")
+        self.drag(self.p, self.q)
+        self.view.set_tool("select")
+        image_data = next(o for o in BoardDocument.from_dict(board_data()).objects if o.kind == "image")
+        from PyQt6.QtGui import QImage
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "карта.png"
+            image = QImage.fromData(image_data.payload["data"]).scaled(40, 30)
+            self.assertTrue(image.save(str(path)))
+            self.view.add_image(path)
+        image = scene.selectedItems()[0]
+        corner = self.view.mapFromScene(image.sceneBoundingRect().bottomRight())
+        initial = scene.document()
+        self.drag(corner, corner + QPoint(40, 30))
+        self.assertEqual(scene.document().objects[-1].payload["width"], 80)
+        self.view.undo()
+        self.assertEqual(scene.document(), initial)
+        self.view.change_layer(False)
+        self.assertLess(scene.document().objects[-1].z, scene.document().objects[0].z)
+        self.view.undo()
+        for i in scene.by_id.values():
+            i.setSelected(True)
+        self.view.apply_style({"color": "#ff3311"})
+        self.assertEqual([o.payload.get("color") for o in scene.document().objects],
+                         ["#ff3311", "#ff3311", None])
+        self.view.delete_selected()
+        self.assertFalse(scene.document().objects)
+        self.view.undo()
+        self.view.set_tool("eraser")
+        self.drag(self.p, self.view.mapFromScene(QPointF(image_data.x, image_data.y)))
+        self.assertEqual([o.kind for o in scene.document().objects], ["text", "image"])
+        self.view.undo()
+        self.assertEqual(len(scene.document().objects), 3)
+
+    def test_same_layer_restore_preserves_stacking_and_document_order(self):
+        scene = self.view.scene()
+        base = next(o for o in BoardDocument.from_dict(board_data()).objects if o.kind == "stroke")
+        from uuid import uuid4
+        objects = [replace(base, id=str(uuid4())) for _ in range(3)]
+        scene.set_document(BoardDocument(objects))
+        middle = scene.by_id[objects[1].id]
+        middle.setSelected(True)
+        self.view.delete_selected()
+        self.view.undo()
+        self.assertEqual(scene.document().objects, objects)
+        self.assertEqual([i.object_id for i in scene.items()], [o.id for o in reversed(objects)])
+
+
+    def test_double_click_edit_and_board_redo_shortcut(self):
+        self.view.set_tool("text")
+        self.click(self.p)
+        self.qt.keyClicks(self.view, "abc")
+        self.view.set_tool("select")
+        item = self.view.scene().selectedItems()[0]
+        point = self.view.mapFromScene(item.sceneBoundingRect().center())
+        before = self.view.scene().document()
+        self.qt.mouseDClick(self.target, self.left, pos=point)
+        self.assertTrue(item.editing)
+        self.qt.keyClick(self.view, Qt.Key.Key_End)
+        self.qt.keyClicks(self.view, "def")
+        self.qt.keyClick(self.view, Qt.Key.Key_Escape)
+        after = self.view.scene().document()
+        self.assertEqual(after.objects[0].payload["text"], "abcdef")
+        self.assertFalse(self.view.scene().selectedItems())
+        self.qt.keyClick(self.view, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(before, self.view.scene().document())
+        self.qt.keyClick(self.view, Qt.Key.Key_Z,
+                         Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+        self.assertEqual(after, self.view.scene().document())
+
+
+    def test_new_edit_session_undo_stops_at_committed_text(self):
+        self.view.set_tool("text")
+        self.click(self.p)
+        self.qt.keyClicks(self.view, "previous")
+        self.view.set_tool("select")
+        item = self.view.scene().selectedItems()[0]
+        self.qt.mouseDClick(self.target, self.left,
+                            pos=self.view.mapFromScene(item.sceneBoundingRect().center()))
+        self.qt.keyClick(self.view, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(item.toPlainText(), "previous")
+
+
+    def test_eraser_inside_open_outline_leaves_stroke(self):
+        from PyQt6.QtCore import QPoint
+        self.view.set_tool("brush")
+        self.qt.mousePress(self.target, self.left, pos=self.p)
+        self.qt.mouseMove(self.target, self.p + QPoint(100, 0))
+        self.qt.mouseRelease(self.target, self.left, pos=self.p + QPoint(100, 100))
+        self.view.set_tool("eraser")
+        self.click(self.p + QPoint(75, 25))
+        self.assertEqual(len(self.view.scene().document().objects), 1)

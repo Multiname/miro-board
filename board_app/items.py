@@ -3,7 +3,7 @@
 from math import ulp
 
 from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
-from PyQt6.QtGui import QBrush, QColor, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QTextOption
+from PyQt6.QtGui import QBrush, QColor, QKeySequence, QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QTextOption
 from PyQt6.QtWidgets import (
     QApplication,
     QGraphicsItem,
@@ -60,6 +60,7 @@ class TextItem(QGraphicsTextItem):
         return self.textInteractionFlags() == Qt.TextInteractionFlag.TextEditorInteraction
 
     def begin_edit(self) -> None:
+        self.document().clearUndoRedoStacks()
         self.setTextInteractionFlags(Qt.TextInteractionFlag.TextEditorInteraction)
         self.setAcceptDrops(False)
         self.setFocus(Qt.FocusReason.OtherFocusReason)
@@ -125,6 +126,12 @@ class StrokeItem(QGraphicsPathItem):
 
     def payload(self) -> dict:
         return {**self._style, "points": [point.copy() for point in self._points]}
+
+    def shape(self):
+        if self.pen().style() == Qt.PenStyle.NoPen:
+            return self.path()
+        return QPainterPathStroker(self.pen()).createStroke(self.path())
+
 
 
 class ImageItem(QGraphicsItem):

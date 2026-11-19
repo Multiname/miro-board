@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .canvas import BoardView
+from .lifecycle import DocumentLifecycle
 from .items import StrokeItem
 from .properties import PropertyPanel
 from .storage import load_presets, save_presets
@@ -42,7 +43,7 @@ QStatusBar { background: #f5f7fb; color: #41516a; }
 """
 
 
-class MainWindow(QMainWindow):
+class MainWindow(DocumentLifecycle, QMainWindow):
     new_requested = pyqtSignal()
     open_requested = pyqtSignal()
     save_requested = pyqtSignal()
@@ -51,7 +52,7 @@ class MainWindow(QMainWindow):
     def __init__(self, data_dir: Path | None = None):
         super().__init__()
         self.data_dir = Path(data_dir) if data_dir is not None else Path(
-            QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation)
+            QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation)
         )
         self.current_path: Path | None = None
         self.presets_path = self.data_dir / "presets.json"
@@ -86,6 +87,7 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError) as exc:
             self.statusBar().showMessage(f"Не удалось загрузить пресеты кисти. {exc}")
         self.properties.set_presets(self.presets)
+        self._init_lifecycle()
 
     def _action(self, title, callback, shortcut=None):
         action = QAction(title, self)

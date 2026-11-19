@@ -1,0 +1,155 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QMessageBox
+
+from board_app import storage
+from board_app.model import BoardDocument
+from board_app.window import MainWindow
+from tests.test_model import board_data
+
+
+class LifecycleTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.directory = Path(temp.name)
+        self.window = MainWindow(self.directory)
+        self.addCleanup(self.window.close)
+        self.board = BoardDocument.from_dict(board_data())
+        self.scene = self.window.view.scene()
+        self.file = self.directory / "Пример.board"
+
+    def test_autosave_restores_edits_separately_from_source(self):
+        self.assertFalse(self.window.dirty)
+        self.assertTrue(self.window.save_document(self.file))
+        self.scene.set_document(self.board)
+        QTest.qWait(950)
+        restored = MainWindow(self.directory)
+        self.addCleanup(restored.close)
+        self.assertEqual(restored.view.scene().document(), self.board)
+        self.assertTrue(restored.dirty)
+        self.assertEqual(restored.current_path, self.file)
+        self.assertEqual(storage.load_document(self.file), BoardDocument())
+        self.assertEqual(restored.view.undo_stack.count(), 0)
+
+    def test_close_and_new_flush_before_timer(self):
+        self.scene.set_document(self.board)
+        self.window.close()
+        other = MainWindow(self.directory)
+        self.addCleanup(other.close)
+        self.assertEqual(other.view.scene().document(), self.board)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Discard):
+            self.assertTrue(other.new_document())
+        fresh = MainWindow(self.directory)
+        self.addCleanup(fresh.close)
+        self.assertEqual(fresh.view.scene().document(), BoardDocument())
+        self.assertFalse(fresh.dirty)
+
+    def test_open_cancel_and_invalid_preserve_current_document(self):
+        self.scene.set_document(self.board)
+        storage.save_document(self.file, BoardDocument())
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel):
+            self.assertFalse(self.window.open_document(self.file))
+        self.assertEqual(self.scene.document(), self.board)
+        self.file.write_text("damaged")
+        with patch.object(QMessageBox, "warning"):
+            self.assertFalse(self.window.open_document(self.file))
+        self.assertEqual(self.scene.document(), self.board)
+
+    def test_failed_writes_preserve_file_and_recovery(self):
+        self.assertTrue(self.window.save_document(self.file))
+        previous = self.file.read_bytes()
+        recovery = (self.directory / "session.json").read_bytes()
+        self.scene.set_document(self.board)
+        with patch.object(storage, "_save_bytes", side_effect=OSError("disk")), patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Cancel):
+            self.assertFalse(self.window.save_document())
+            self.assertFalse(self.window.close())
+        self.assertEqual(self.file.read_bytes(), previous)
+        self.assertEqual((self.directory / "session.json").read_bytes(), recovery)
+        self.assertTrue(self.window.dirty)
+
+
+    def test_undo_back_to_saved_document_clears_dirty(self):
+        self.scene.set_document(self.board)
+        self.window.save_document(self.file)
+        item = self.scene.by_id[self.board.objects[0].id]
+        item.setSelected(True)
+        self.window.front_action.trigger()
+        self.assertTrue(self.window.dirty)
+        self.window.undo_action.trigger()
+        self.assertFalse(self.window.dirty)
+
+    def test_damaged_recovery_preserved_after_cancel_and_separate_save(self):
+        path = self.directory / "session.json"
+        path.write_bytes(b"broken")
+        other = MainWindow(self.directory)
+        other.view.scene().set_document(self.board)
+        self.assertFalse(other.flush_session())
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No):
+            self.assertFalse(other.new_document())
+        self.assertTrue(other.save_document(self.file))
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No), patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Cancel):
+            self.assertTrue(other.close())
+        self.assertEqual(path.read_bytes(), b"broken")
+
+    def test_file_actions_open_centered_and_reset_history(self):
+        from PyQt6.QtWidgets import QFileDialog
+
+        self.board.objects[0].x = -6000
+        doc = BoardDocument(self.board.objects[:1])
+        storage.save_document(self.file, doc)
+        self.window.show()
+        self.app.processEvents()
+        with patch.object(QFileDialog, "getOpenFileName", return_value=(str(self.file), "")):
+            self.window.open_action.trigger()
+        self.assertEqual(self.scene.document(), doc)
+        center = self.window.view.mapToScene(self.window.view.viewport().rect().center())
+        self.assertLess((center - self.scene.itemsBoundingRect().center()).manhattanLength(), 4)
+        self.assertFalse(self.window.dirty)
+        self.assertEqual(self.window.view.undo_stack.count(), 0)
+        copy = self.directory / "копия.board"
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(copy), "")):
+            self.window.save_as_action.trigger()
+        self.assertEqual(storage.load_document(copy), doc)
+
+
+    def test_application_translates_standard_dialog_buttons(self):
+        from PyQt6.QtWidgets import QDialogButtonBox
+        from board_app.__main__ import make_app
+
+        make_app()
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        self.assertIn("Отмен", buttons.button(QDialogButtonBox.StandardButton.Cancel).text())
+
+    def test_draw_erase_undo_save_open_and_pending_stroke(self):
+        from PyQt6.QtCore import QPoint, Qt
+
+        self.window.show()
+        self.app.processEvents()
+        view = self.window.view
+        target = view.viewport()
+        start, end = QPoint(75, 80), QPoint(175, 80)
+        view.set_tool("brush")
+        QTest.mousePress(target, Qt.MouseButton.LeftButton, pos=start)
+        QTest.mouseMove(target, end)
+        self.assertTrue(self.window.save_document(self.file))
+        QTest.mouseRelease(target, Qt.MouseButton.LeftButton, pos=end)
+        expected = storage.load_document(self.file)
+        self.assertEqual(len(expected.objects), 1)
+        view.set_tool("eraser")
+        QTest.mouseClick(target, Qt.MouseButton.LeftButton, pos=start)
+        self.assertFalse(self.scene.document().objects)
+        self.window.undo_action.trigger()
+        self.assertEqual(self.scene.document(), expected)
+        self.window.save_action.trigger()
+        self.assertTrue(self.window.open_document(self.file))
+        self.assertEqual(self.scene.document(), expected)
+        self.assertEqual(view.undo_stack.count(), 0)

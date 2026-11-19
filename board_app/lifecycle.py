@@ -1,0 +1,197 @@
+"""File commands and crash recovery for the board window."""
+from pathlib import Path
+
+from PyQt6.QtCore import QTimer
+from PyQt6.QtWidgets import QFileDialog, QMessageBox
+
+from . import storage
+from .model import BoardDocument
+
+
+BUTTON = QMessageBox.StandardButton
+BOARD_FILTER = "Доски (*.board);;Все файлы (*)"
+
+
+class DocumentLifecycle:
+    def _init_lifecycle(self):
+        self.session_path = self.data_dir / "session.json"
+        self.dirty = False
+        self._saved_document = BoardDocument()
+        self._recovery_error = ""
+        self._session_blocked = False
+        self._session_timer = QTimer(self)
+        self._session_timer.setSingleShot(True)
+        self._session_timer.setInterval(750)
+        self._session_timer.timeout.connect(self._autosave)
+        self.view.scene().documentChanged.connect(self._document_changed)
+        self.new_requested.connect(self.new_document)
+        self.open_requested.connect(self.open_document)
+        self.save_requested.connect(self.save_document)
+        self.save_as_requested.connect(self.save_as_document)
+        try:
+            document, source, dirty = storage.load_session(self.session_path)
+            if source:
+                self._check_path(source)
+            self._install(document, source, dirty)
+        except FileNotFoundError:
+            pass
+        except (ValueError, OSError) as exc:
+            self._session_blocked = True
+            self._recovery_error = f"Не удалось восстановить сессию {self.session_path}. {exc}"
+            self.statusBar().showMessage(self._recovery_error)
+
+    def _check_path(self, path):
+        if path.resolve() in (self.session_path.resolve(), self.presets_path.resolve()):
+            raise ValueError("Выберите файл вне служебных файлов сессии и пресетов.")
+
+    def _set_title(self):
+        name = self.current_path.name if self.current_path else "Новая доска"
+        self.setWindowTitle(f"{name}{' *' if self.dirty else ''} — Local Board")
+
+    def _document_changed(self):
+        self.dirty = self.view.scene().document() != self._saved_document
+        self._set_title()
+        self._session_timer.start()
+
+    def _install(self, document, source, dirty):
+        self.view.scene().set_document(document)
+        self._session_timer.stop()
+        self.current_path = source
+        self._saved_document = None if dirty else document
+        self.dirty = dirty
+        self._set_title()
+        self._center_document()
+        self._center_on_show = not self.isVisible()
+
+    def _center_document(self):
+        self.view.centerOn(self.view.scene().itemsBoundingRect().center())
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if getattr(self, "_center_on_show", True):
+            self._center_document()
+            self._center_on_show = False
+
+    def _autosave(self):
+        if self.view.interaction_active:
+            self._session_timer.start()
+        else:
+            self.flush_session()
+
+    def _write_session(self, document, source, dirty):
+        if self._session_blocked:
+            return False
+        try:
+            storage.save_session(self.session_path, document, source, dirty)
+        except (ValueError, OSError) as exc:
+            self._recovery_error = f"Не удалось записать сессию {self.session_path}. {exc}"
+            self.statusBar().showMessage(self._recovery_error)
+            return False
+        if self._recovery_error:
+            self.statusBar().clearMessage()
+        self._recovery_error = ""
+        return True
+
+    def flush_session(self):
+        self.view.finish_interaction()
+        self._session_timer.stop()
+        return self._write_session(self.view.scene().document(), self.current_path, self.dirty)
+
+    def _can_replace(self):
+        if not self.dirty:
+            return True
+        result = QMessageBox.question(self, "Изменения доски", "Сохранить изменения перед продолжением?",
+                                      BUTTON.Save | BUTTON.Discard | BUTTON.Cancel, BUTTON.Cancel)
+        return result == BUTTON.Discard or (result == BUTTON.Save and self.save_document())
+
+    def _allow_session_replacement(self):
+        if self._session_blocked:
+            choice = QMessageBox.question(self, "Восстановление сессии",
+                                          self._recovery_error + "\nЗаменить эту сессию новой?",
+                                          BUTTON.Yes | BUTTON.No, BUTTON.No)
+            if choice != BUTTON.Yes:
+                return False
+            self._session_blocked = False
+        return True
+
+    def _replace(self, document, source):
+        if not self._allow_session_replacement():
+            return False
+        if not self._write_session(document, source, False):
+            QMessageBox.warning(self, "Не удалось сменить доску", self._recovery_error)
+            return False
+        self._install(document, source, False)
+        return True
+
+    def new_document(self):
+        self.view.finish_interaction()
+        return self._can_replace() and self._replace(BoardDocument(), None)
+
+    def open_document(self, path=None):
+        self.view.finish_interaction()
+        if path is None:
+            path, _ = QFileDialog.getOpenFileName(self, "Открыть доску", "", BOARD_FILTER)
+        if not path:
+            return False
+        try:
+            path = Path(path).resolve()
+            self._check_path(path)
+            document = storage.load_document(path)
+            was_dirty = self.dirty
+            if not self._can_replace():
+                return False
+            if was_dirty and not self.dirty and path == self.current_path:
+                document = storage.load_document(path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Не удалось открыть доску", str(exc))
+            return False
+        return self._replace(document, path)
+
+    def save_as_document(self):
+        self.view.finish_interaction()
+        path, _ = QFileDialog.getSaveFileName(self, "Сохранить доску как",
+                                              str(self.current_path or "Доска.board"), BOARD_FILTER)
+        return bool(path) and self.save_document(Path(path))
+
+    def save_document(self, path=None):
+        self.view.finish_interaction()
+        if path is None:
+            if self.current_path is None:
+                return self.save_as_document()
+            path = self.current_path
+        try:
+            path = Path(path).resolve()
+            self._check_path(path)
+            document = self.view.scene().document()
+            storage.save_document(path, document)
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "Не удалось сохранить доску", f"{path}\n{exc}")
+            return False
+        self._saved_document = document
+        self.current_path = path
+        self.dirty = False
+        self._set_title()
+        self.flush_session()
+        return True
+
+    def closeEvent(self, event):
+        self.view.finish_interaction()
+        if self._session_blocked and not self.dirty:
+            self._session_timer.stop()
+            event.accept()
+            return
+        while True:
+            if self._allow_session_replacement() and self.flush_session():
+                event.accept()
+                return
+            choice = QMessageBox.warning(
+                self, "Не удалось сохранить сессию",
+                self._recovery_error + "\nПовторите запись, сохраните доску в отдельный файл или отмените закрытие.",
+                BUTTON.Retry | BUTTON.Save | BUTTON.Cancel, BUTTON.Cancel)
+            if choice == BUTTON.Retry:
+                continue
+            if choice == BUTTON.Save and self.save_as_document():
+                event.accept()
+            else:
+                event.ignore()
+            return

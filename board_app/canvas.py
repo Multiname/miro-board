@@ -61,6 +61,10 @@ class BoardView(QGraphicsView):
         if before != after:
             self.undo_stack.push(DocumentCommand(self.scene(), before, after, label))
 
+    @property
+    def interaction_active(self):
+        return self._gesture is not None or self._editor is not None
+
     def finish_interaction(self):
         if self._gesture is not None:
             self._gesture.finish()

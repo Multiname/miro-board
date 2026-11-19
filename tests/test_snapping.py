@@ -1,0 +1,95 @@
+import unittest
+
+from PyQt6.QtCore import QLineF, QRectF
+
+from board_app.snapping import snap
+
+
+class SnappingTests(unittest.TestCase):
+    def test_grid(self):
+        moving = QRectF(18, 43, 13, 11)
+        result = snap(moving, [], 1, grid=True, objects=False)
+        self.assertEqual((result.dx, result.dy), (2, -3))
+        result = snap(moving, [], 1, grid=True, objects=False, grid_step=10)
+        self.assertEqual((result.dx, result.dy), (2, -3))
+        result = snap(moving, [], 1, grid=True, objects=False, grid_step=16)
+        self.assertEqual((result.dx, result.dy), (-2, 5))
+        result = snap(moving, [QRectF(17, 42, 13, 11)], 1, grid=False, objects=False)
+        self.assertEqual((result.dx, result.dy, result.guides), (0, 0, []))
+
+    def test_edges_and_centers(self):
+        result = snap(QRectF(24, 5, 10, 45), [QRectF(0, 0, 25, 30)], 1, False, True)
+        self.assertEqual((result.dx, result.dy), (1, -5))
+        self.assertIn(QLineF(25, 0, 25, 45), result.guides)
+
+        result = snap(QRectF(4, 45, 32, 10), [QRectF(0, 0, 40, 39)], 1, False, True)
+        self.assertEqual(result.dy, -6)
+
+        result = snap(QRectF(6, 10, 32, 20), [QRectF(0, 0, 40, 40)], 1, False, True)
+        self.assertEqual((result.dx, result.dy), (-2, 0))
+        self.assertIn(QLineF(0, 20, 40, 20), result.guides)
+
+    def test_equal_gaps(self):
+        for axis in ("x", "y"):
+            for moving_start, correction in ((29, 1), (119, 1), (-62, 2)):
+                with self.subTest(axis=axis, moving_start=moving_start):
+                    def rect(start):
+                        if axis == "x":
+                            return QRectF(start, 0, 10, 10)
+                        return QRectF(0, start, 10, 10)
+
+                    result = snap(rect(moving_start), [rect(0), rect(60)], 1, False, True)
+                    self.assertEqual(getattr(result, f"d{axis}"), correction)
+                    gaps = [
+                        guide.length()
+                        for guide in result.guides
+                        if (guide.dy() == 0 if axis == "x" else guide.dx() == 0)
+                    ]
+                    expected_gap = 20 if moving_start == 29 else 50
+                    self.assertEqual(gaps, [expected_gap, expected_gap])
+
+    def test_equal_gaps_rejects_overlapping_pairs(self):
+        moving = QRectF(20, 0, 13, 10)
+        neighbors = [QRectF(0, 0, 30, 10), QRectF(12, 0, 25, 10)]
+        result = snap(moving, neighbors, 5, False, True)
+        self.assertEqual(result.dx, 0)
+
+    def test_orthogonal_overlap(self):
+        moving = QRectF(29, 5, 10, 100)
+        neighbors = [QRectF(0, 0, 10, 10), QRectF(60, 100, 10, 10)]
+        result = snap(moving, neighbors, 1, False, True)
+        self.assertEqual(result.dx, 0)
+        result = snap(QRectF(9, 90, 10, 10), [QRectF(0, 0, 10, 10)], 1, False, True)
+        self.assertEqual((result.dx, result.dy), (0, 0))
+
+    def test_screen_tolerance(self):
+        moving = QRectF(3, 4, 5, 5)
+        result = snap(moving, [], 2, True, False)
+        self.assertEqual((result.dx, result.dy), (-3, -4))
+        result = snap(moving, [], 3, True, False)
+        self.assertEqual((result.dx, result.dy), (0, 0))
+        result = snap(QRectF(8, 10, 5, 5), [], 0.5, True, False)
+        self.assertEqual((result.dx, result.dy), (-8, -10))
+
+    def test_group_bounds(self):
+        left = QRectF(13, 60, 10, 10)
+        right = QRectF(38, 62, 9, 11)
+        group = left.united(right)
+        result = snap(group, [QRectF(49, 65, 15, 30)], 1, False, True)
+        self.assertEqual((result.dx, result.dy), (2, 0))
+
+    def test_tie_prefers_object(self):
+        moving = QRectF(22, 0, 7, 10)
+        neighbor = QRectF(31, 2, 20, 15)
+        result = snap(moving, [neighbor], 1, True, True)
+        self.assertEqual(result.dx, 2)
+        result = snap(moving, [neighbor.translated(1, 0)], 1, True, True)
+        self.assertEqual(result.dx, -2)
+
+    def test_input_order_does_not_change_tie(self):
+        moving = QRectF(18, 0, 7, 10)
+        neighbors = [QRectF(0, -10, 16, 14), QRectF(27, 6, 20, 10)]
+        first = snap(moving, neighbors, 1, False, True)
+        second = snap(moving, list(reversed(neighbors)), 1, False, True)
+        self.assertEqual(first.dx, -2)
+        self.assertEqual(first, second)

@@ -3,10 +3,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from PyQt6.QtTest import QTest
+from PyQt6.QtTest import QSignalSpy, QTest
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from board_app import storage
+from board_app.lifecycle import AUTOSAVE_MS, FIRST_RETRY_MS
 from board_app.model import BoardDocument
 from board_app.window import MainWindow
 from tests.test_model import board_data
@@ -27,11 +28,26 @@ class LifecycleTests(unittest.TestCase):
         self.scene = self.window.view.scene()
         self.file = self.directory / "Пример.board"
 
+    def test_internal_files_cannot_be_used_as_boards(self):
+        self.window.properties.palette.add_color('#123abc')
+        self.assertTrue(self.window.flush_session())
+        for path in (self.window.session_path, self.window.lock_path, self.directory / 'colors.json'):
+            with self.subTest(path=path.name), patch.object(QMessageBox, 'warning') as warning:
+                original = path.read_bytes()
+                self.assertFalse(self.window.save_document(path))
+                warning.assert_called_once()
+                warning.reset_mock()
+                self.assertFalse(self.window.open_document(path))
+                self.assertIn('служебных файлов', warning.call_args.args[2])
+                self.assertEqual(path.read_bytes(), original)
+                self.assertIsNone(self.window.current_path)
+
     def test_autosave_restores_edits_separately_from_source(self):
         self.assertFalse(self.window.dirty)
         self.assertTrue(self.window.save_document(self.file))
+        autosaved = QSignalSpy(self.window._session_timer.timeout)
         self.scene.set_document(self.board)
-        QTest.qWait(950)
+        self.assertTrue(autosaved.wait(2000))
         self.assertEqual(storage.load_session(self.window.session_path)[0], self.board)
         self.window.close()
         restored = MainWindow(self.directory)
@@ -49,14 +65,46 @@ class LifecycleTests(unittest.TestCase):
         self.window.close()
         self.assertEqual(storage.load_session(self.window.session_path)[0], self.board)
 
+    def test_startup_keeps_restored_board_centered_after_maximizing(self):
+        self.scene.set_document(self.board)
+        self.window.close()
+        restored = MainWindow(self.directory)
+        self.addCleanup(restored.close)
+        restored.show()
+        QTest.qWait(100)
+        view = restored.view
+        expected = view.scene().itemsBoundingRect().center()
+        actual = view.mapToScene(view.viewport().rect().center())
+        self.assertLessEqual(abs(actual.x() - expected.x()), 2)
+        self.assertLessEqual(abs(actual.y() - expected.y()), 2)
+
+    def test_empty_startup_and_resize_keep_current_view_center(self):
+        self.window.show()
+        QTest.qWait(100)
+        view = self.window.view
+        center = view.mapToScene(view.viewport().rect().center())
+        self.assertLessEqual(abs(center.x()), 2)
+        self.assertLessEqual(abs(center.y()), 2)
+        view.set_zoom(2)
+        view.centerOn(1200, -800)
+        center = view.mapToScene(view.viewport().rect().center())
+        self.window.showNormal()
+        self.window.resize(920, 640)
+        QTest.qWait(100)
+        actual = view.mapToScene(view.viewport().rect().center())
+        self.assertLessEqual(abs(actual.x() - center.x()), 2)
+        self.assertLessEqual(abs(actual.y() - center.y()), 2)
+
+    @patch('board_app.lifecycle.AUTOSAVE_MS', 20)
     def test_live_text_is_recoverable_as_one_history_action(self):
         self.scene.set_document(self.board)
         self.window.save_document(self.file)
         item = self.scene.by_id[self.board.objects[0].id]
         view = self.window.view
         view._edit(item, self.scene.document().objects)
+        autosaved = QSignalSpy(self.window._session_timer.timeout)
         item.textCursor().insertText("draft")
-        QTest.qWait(950)
+        self.assertTrue(autosaved.wait(2000))
         self.assertEqual(storage.load_session(self.window.session_path),
                          (self.scene.document(), self.file, True))
         self.assertTrue(item.editing)
@@ -114,10 +162,38 @@ class LifecycleTests(unittest.TestCase):
         self.window.save_document(self.file)
         item = self.scene.by_id[self.board.objects[0].id]
         item.setSelected(True)
-        self.window.front_action.trigger()
+        self.window.properties.front.click()
         self.assertTrue(self.window.dirty)
         self.window.undo_action.trigger()
         self.assertFalse(self.window.dirty)
+
+    def test_undo_stroke_format_restores_clean_state_and_keeps_tool_setting(self):
+        from board_app.model import ObjectData
+
+        view = self.window.view
+        stroke = self.scene.insert(ObjectData('stroke', payload=dict(
+            view.stroke_styles['brush'], mode='brush', points=[[0, 0]])))
+        self.assertTrue(self.window.save_document(self.file))
+        stroke.setSelected(True)
+        view.apply_style({'width': 11})
+        self.assertTrue(self.window.dirty)
+        view.undo()
+        self.assertFalse(self.window.dirty)
+        self.assertEqual(self.scene.by_id[stroke.object_id].payload()['width'], 4)
+        self.assertEqual(view.stroke_styles['brush']['width'], 11)
+        view.redo()
+        self.assertTrue(self.window.dirty)
+
+    def test_legacy_settings_only_session_restores_without_star(self):
+        self.assertTrue(self.window.save_document(self.file))
+        document = self.scene.document()
+        document.settings['highlighter']['width'] = 25
+        self.window.close()
+        storage.save_session(self.window.session_path, document, self.file, True)
+        restored = MainWindow(self.directory)
+        self.addCleanup(restored.close)
+        self.assertEqual(restored.view.stroke_styles['highlighter']['width'], 25)
+        self.assertFalse(restored.dirty)
 
     def test_damaged_recovery_preserved_after_cancel_and_separate_save(self):
         path = self.directory / "session.json"
@@ -203,10 +279,18 @@ class LifecycleTests(unittest.TestCase):
             return write(*args)
 
         with patch.object(storage, "save_session", side_effect=fail_once):
+            timer = self.window._session_timer
+            expired = QSignalSpy(timer.timeout)
             self.scene.set_document(self.board)
-            QTest.qWait(1000)
+            self.assertTrue(timer.isActive())
+            self.assertEqual(timer.interval(), AUTOSAVE_MS)
+            timer.setInterval(0)
+            self.assertTrue(expired.wait(2000))
             self.assertIn("temporary", self.window.statusBar().currentMessage())
-            QTest.qWait(2300)
+            self.assertTrue(timer.isActive())
+            self.assertEqual(timer.interval(), FIRST_RETRY_MS)
+            timer.setInterval(0)
+            self.assertTrue(expired.wait(2000))
         session = self.directory / "session.json"
         self.assertTrue(session.exists())
         self.assertEqual(storage.load_session(session), (self.board, None, True))

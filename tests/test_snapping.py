@@ -6,6 +6,18 @@ from board_app.snapping import snap
 
 
 class SnappingTests(unittest.TestCase):
+    def test_shift_keeps_exact_alignment_guide(self):
+        from board_app.snapping import SnapIndex
+        result = SnapIndex([QRectF(0, 0, 100, 100)]).snap(
+            QRectF(200, 0, 40, 60), 1, False, True, locked_axis=1)
+        self.assertEqual(result.dy, 0)
+        self.assertIn(QLineF(0, 0, 240, 0), result.guides)
+
+    def test_grid_changes_near_requested_zoom_levels(self):
+        from board_app.snapping import visible_grid_step
+        self.assertEqual([visible_grid_step(z) for z in (.125, .8, .85, .97, .98, 1, 2.2, 3.2, 4.3, 8)],
+                         [320, 80, 80, 80, 20, 20, 20, 20, 5, 5])
+
     def test_grid(self):
         moving = QRectF(18, 43, 13, 11)
         result = snap(moving, [], 1, grid=True, objects=False)
@@ -43,7 +55,8 @@ class SnappingTests(unittest.TestCase):
                     gaps = [
                         guide
                         for guide in result.guides
-                        if (guide.dy() == 0 if axis == "x" else guide.dx() == 0)
+                        if (guide.y1() == guide.y2() == 5 if axis == "x"
+                            else guide.x1() == guide.x2() == 5)
                     ]
                     endpoints = {29: [(10, 30), (40, 60)], 119: [(10, 60), (70, 120)],
                                  -62: [(-50, 0), (10, 60)]}[moving_start]
@@ -63,7 +76,15 @@ class SnappingTests(unittest.TestCase):
         result = snap(moving, neighbors, 1, False, True)
         self.assertEqual(result.dx, 0)
         result = snap(QRectF(9, 90, 10, 10), [QRectF(0, 0, 10, 10)], 1, False, True)
-        self.assertEqual((result.dx, result.dy), (0, 0))
+        self.assertEqual((result.dx, result.dy), (1, 0))
+
+    def test_separated_objects_align_edges_and_centers(self):
+        result = snap(QRectF(200, 3, 40, 60), [QRectF(0, 0, 100, 100)], 1, False, True)
+        self.assertEqual(result.dy, -3)
+        self.assertIn(QLineF(0, 0, 240, 0), result.guides)
+        result = snap(QRectF(200, 22, 40, 60), [QRectF(0, 0, 100, 100)], 1, False, True)
+        self.assertEqual(result.dy, -2)
+        self.assertIn(QLineF(0, 50, 240, 50), result.guides)
 
     def test_index_matches_reference_across_drag(self):
         from board_app.snapping import SnapIndex
@@ -90,14 +111,14 @@ class SnappingTests(unittest.TestCase):
         right = QRectF(38, 62, 9, 11)
         group = left.united(right)
         result = snap(group, [QRectF(49, 65, 15, 30)], 1, False, True)
-        self.assertEqual((result.dx, result.dy), (2, 0))
+        self.assertEqual((result.dx, result.dy), (2, 5))
 
     def test_tie_prefers_object(self):
         moving = QRectF(22, 0, 7, 10)
         neighbor = QRectF(31, 2, 20, 15)
-        result = snap(moving, [neighbor], 1, True, True)
+        result = snap(moving, [neighbor], 1, True, True, grid_step=20)
         self.assertEqual(result.dx, 2)
-        result = snap(moving, [neighbor.translated(1, 0)], 1, True, True)
+        result = snap(moving, [neighbor.translated(1, 0)], 1, True, True, grid_step=20)
         self.assertEqual(result.dx, -2)
 
     def test_input_order_does_not_change_tie(self):
@@ -107,3 +128,12 @@ class SnappingTests(unittest.TestCase):
         second = snap(moving, list(reversed(neighbors)), 1, False, True)
         self.assertEqual(first.dx, -2)
         self.assertEqual(first, second)
+
+    def test_resize_equal_spacing_changes_only_active_edge(self):
+        from board_app.snapping import SnapIndex
+        neighbors = [QRectF(100, -100, 10, 400), QRectF(200, -100, 10, 400)]
+        result = SnapIndex(neighbors).snap_resize(QRectF(-200, 0, 207, 100),
+                                                 (1, 1), 1, False, True, 40)
+        self.assertAlmostEqual(result.dx, 3)
+        self.assertAlmostEqual(result.dy, 300 / 207)
+        self.assertEqual(len(result.guides), 2)

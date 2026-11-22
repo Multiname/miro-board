@@ -1,46 +1,55 @@
 """Main application window and actions."""
 
+import ctypes
+import sys
 from pathlib import Path
 
-from PyQt6.QtCore import QLockFile, QStandardPaths, Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QLockFile, QStandardPaths, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction, QActionGroup
 from PyQt6.QtWidgets import (
-    QCheckBox, QDockWidget, QFileDialog, QFrame, QGroupBox, QInputDialog, QLabel,
-    QMainWindow, QMessageBox, QScrollArea, QToolBar, QVBoxLayout, QWidget,
+    QApplication, QFileDialog, QFrame, QLabel,
+    QMainWindow, QMessageBox, QToolButton,
 )
 
 from .canvas import BoardView
 from .lifecycle import DocumentLifecycle
-from .items import StrokeItem
+from .icons import icon
 from .properties import PropertyPanel
-from .storage import load_presets, save_presets
+from .fonts import load_fonts
+from .history import RenameCommand
+from .model import validate_title
+from .ui import STYLE, BoardMenu, PopupState, TitleEdit, ToolButton, floating_panel
 
 
 TOOLS = (
-    ("select", "Выделение", "Выделить или переместить объект"),
-    ("text", "Текст", "Добавить текст"),
-    ("brush", "Кисть", "Нарисовать непрозрачный штрих"),
-    ("highlighter", "Хайлайтер", "Нарисовать полупрозрачный штрих"),
-    ("eraser", "Ластик", "Стереть штрих целиком"),
+    ("select", "Выделение"),
+    ("text", "Текст"),
+    ("brush", "Кисть"),
+    ("highlighter", "Хайлайтер"),
+    ("eraser", "Ластик"),
 )
 
-WINDOW_STYLE = """
-QMainWindow, QDockWidget { background: #f5f7fb; color: #1b2537; }
-QMainWindow::separator { background: #d9e0eb; width: 1px; height: 1px; }
-QMenuBar, QToolBar { background: #ffffff; padding: 3px 5px; spacing: 4px; }
-QToolBar { border: none; }
-QToolBar#tools { background: #f5f7fb; padding: 9px 7px; }
-QToolButton { color: #1b2537; border: 1px solid transparent; border-radius: 5px;
-              padding: 5px 8px; }
-QToolButton:hover { background: #eaf0fa; }
-QToolButton:checked { color: #154c9e; background: #e1edff; border-color: #a6c6f3; }
-QDockWidget::title { background: #ebf0f8; padding: 6px 12px; }
-QGroupBox { color: #37455d; font-weight: 600; border: 1px solid #d4dce9;
-            border-radius: 6px; margin-top: 9px; padding: 5px; }
-QGroupBox::title { subcontrol-origin: margin; left: 9px; padding: 0px 4px; }
-QGroupBox QWidget { font-weight: normal; }
-QStatusBar { background: #f5f7fb; color: #41516a; }
-"""
+ZOOM_STEPS = (10, 15, 20, 33, 50, 75, 100, 125, 150, 200, 250, 300, 400, 500, 600, 700, 800)
+HOTKEYS = dict(select='V', text='T', brush='B', highlighter='H', eraser='E', image='I')
+DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+DWMWA_CAPTION_COLOR = 35
+DWMWA_TEXT_COLOR = 36
+
+
+def _set_white_title_bar(window):
+    if (sys.platform != "win32" or sys.getwindowsversion().build < 22000
+            or QApplication.platformName() != "windows"):
+        return
+
+    hwnd = ctypes.c_void_p(int(window.winId()))
+    set_attribute = ctypes.windll.dwmapi.DwmSetWindowAttribute
+    for attribute, value in (
+        (DWMWA_USE_IMMERSIVE_DARK_MODE, 0),
+        (DWMWA_CAPTION_COLOR, 0xFFFFFF),
+        (DWMWA_TEXT_COLOR, 0x000000),
+    ):
+        data = ctypes.c_uint32(value)
+        set_attribute(hwnd, attribute, ctypes.byref(data), ctypes.sizeof(data))
 
 
 class MainWindow(DocumentLifecycle, QMainWindow):
@@ -55,6 +64,7 @@ class MainWindow(DocumentLifecycle, QMainWindow):
             QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation)
         )
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.colors_path = self.data_dir / 'colors.json'
         self.lock_path = self.data_dir / "session.lock"
         self.session_lock = QLockFile(str(self.lock_path))
         self.session_lock.setStaleLockTime(0)
@@ -62,11 +72,18 @@ class MainWindow(DocumentLifecycle, QMainWindow):
             raise OSError(f"Не удалось заблокировать каталог {self.data_dir}. "
                           "Закройте другое окно доски или проверьте права записи.")
         self.current_path: Path | None = None
-        self.presets_path = self.data_dir / "presets.json"
-        self.presets = []
         self.setWindowTitle("Новая доска — Local Board")
         self.resize(1100, 720)
-        self.setStyleSheet(WINDOW_STYLE)
+        self.setWindowState(self.windowState() | Qt.WindowState.WindowMaximized)
+        self.setMinimumSize(720, 360)
+        load_fonts()
+        app = QApplication.instance()
+        if not getattr(app, '_board_tooltip_style', False):
+            app.setStyleSheet(app.styleSheet() + '\nQToolTip { color: white; background: #20201d; '
+                              'border: none; border-radius: 7px; padding: 7px 10px; }')
+            app._board_tooltip_style = True
+        self.setFont(app.font())
+        self.setStyleSheet(STYLE)
         self.view = BoardView(self)
         self.view.setFrameShape(QFrame.Shape.NoFrame)
         self.view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -76,40 +93,58 @@ class MainWindow(DocumentLifecycle, QMainWindow):
         self._build_commands()
         self._build_tools()
         self._build_properties()
-        self.selection_status = QLabel()
-        self.zoom_status = QLabel()
-        self.statusBar().addPermanentWidget(self.selection_status)
-        self.statusBar().addPermanentWidget(self.zoom_status)
-        self.statusBar().setSizeGripEnabled(False)
+        self._build_header()
+        self._build_zoom()
+        self.view.viewportMoved.connect(self._anchor_panels)
+        self.statusBar().hide()
+        self.statusBar().messageChanged.connect(self._show_notification)
+        self.notification = QLabel(self.view.viewport())
+        self.notification.setAttribute(Qt.WidgetAttribute.WA_NoMousePropagation)
+        self.notification.setStyleSheet('background: #fff1d6; color: #332a16; padding: 10px; border-radius: 8px;')
+        self.notification.setWordWrap(True)
+        self.notification.hide()
+        self.view.viewport().installEventFilter(self)
+        self.view.importRequested.connect(lambda: self.import_image())
+        self.view.undo_stack.canUndoChanged.connect(self._refresh_history)
+        self.view.undo_stack.canRedoChanged.connect(self._refresh_history)
 
         scene = self.view.scene()
         scene.selectionChanged.connect(self._refresh_selection)
         scene.documentChanged.connect(self._refresh_selection)
         self.view.toolChanged.connect(self._refresh_tool)
         self.view.zoomChanged.connect(self._refresh_status)
+        self.view.zoomChanged.connect(self._position_panels)
+        self.view.editingTextChanged.connect(self._refresh_selection)
         self._refresh_tool(self.view.tool)
         self._refresh_selection()
-        try:
-            self.presets = load_presets(self.presets_path)
-        except (OSError, ValueError) as exc:
-            self.statusBar().showMessage(f"Не удалось загрузить пресеты кисти. {exc}")
-        self.properties.set_presets(self.presets)
         self._init_lifecycle()
+        self._set_title()
+        self._position_panels()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        _set_white_title_bar(self)
+        QApplication.instance().installEventFilter(self)
+
+    def hideEvent(self, event):
+        QApplication.instance().removeEventFilter(self)
+        super().hideEvent(event)
 
     def _action(self, title, callback, shortcut=None):
         action = QAction(title, self)
         action.triggered.connect(callback)
         if shortcut is not None:
             action.setShortcut(shortcut)
+        self.addAction(action)
         return action
 
     def _build_commands(self):
-        file_menu = self.menuBar().addMenu("Файл")
-        edit_menu = self.menuBar().addMenu("Правка")
-        self.view_menu = self.menuBar().addMenu("Вид")
-        top = QToolBar("Файл и история", self)
-        top.setMovable(False)
-        self.addToolBar(top)
+        self.board_menu = BoardMenu(parent=self)
+        self.file_menu = file_menu = BoardMenu('Файл', self.board_menu)
+        file_menu.width_scale = .75
+        self.view_menu = BoardMenu('Вид', self.board_menu)
+        self.board_menu.addMenu(file_menu)
+        self.board_menu.addMenu(self.view_menu)
 
         self.new_action = self._action("Новая", lambda: self.new_requested.emit(), "Ctrl+N")
         self.open_action = self._action("Открыть…", lambda: self.open_requested.emit(), "Ctrl+O")
@@ -117,97 +152,197 @@ class MainWindow(DocumentLifecycle, QMainWindow):
         self.save_as_action = self._action(
             "Сохранить как…", lambda: self.save_as_requested.emit(), "Ctrl+Shift+S"
         )
-        self.import_action = self._action("Добавить изображение…", self.import_image, "Ctrl+I")
+        self.import_action = self._action("Добавить изображение…", self.import_image)
         file_menu.addActions([self.new_action, self.open_action, self.save_action, self.save_as_action])
-        file_menu.addSeparator()
-        file_menu.addAction(self.import_action)
-        file_menu.addSeparator()
-        file_menu.addAction(self._action("Выход", self.close, "Alt+F4"))
-        top.addActions([self.new_action, self.open_action, self.save_action])
-        top.addSeparator()
-
         # BoardView also handles local text history while an editor is active.
         self.undo_action = self._action("Отменить", self.view.undo, "Ctrl+Z")
         self.redo_action = self._action("Повторить", self.view.redo, "Ctrl+Shift+Z")
-        top.addActions([self.undo_action, self.redo_action])
-        edit_menu.addActions([self.undo_action, self.redo_action])
-        edit_menu.addSeparator()
-        self.front_action = self._action("На передний план", lambda: self.view.change_layer(True))
-        self.back_action = self._action("На задний план", lambda: self.view.change_layer(False))
-        edit_menu.addActions([self.front_action, self.back_action])
+        self.copy_action = self._action("Копировать", self.view.copy_selected, "Ctrl+C")
+        self.paste_action = self._action("Вставить", self.view.paste_clipboard, "Ctrl+V")
+
+    def _button(self, panel, action, icon_name, tooltip):
+        button = ToolButton(panel)
+        action.setIcon(icon(icon_name))
+        action.setToolTip(tooltip)
+        button.setDefaultAction(action)
+        button.setToolTip(tooltip)
+        button.setAccessibleName(tooltip)
+        button.setIconSize(QSize(22, 22))
+        button.setFixedSize(42, 42)
+        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        panel.layout().addWidget(button)
+        return button
 
     def _build_tools(self):
-        tools_menu = self.menuBar().addMenu("Инструменты")
-        rail = QToolBar("Инструменты", self)
-        rail.setObjectName("tools")
-        rail.setMovable(False)
-        self.addToolBar(Qt.ToolBarArea.LeftToolBarArea, rail)
+        self.tools_panel = floating_panel(self.view.viewport(), 'tools', True)
+        self.history_panel = floating_panel(self.view.viewport(), 'history', True)
+        # Keep text editing active when the user clicks history controls.
+        self.history_panel.setProperty('boardFormatting', True)
         group = QActionGroup(self)
         group.setExclusive(True)
-        self.tool_actions = {}
-        for key, label, description in TOOLS:
+        self.tool_actions, self.tool_buttons = {}, {}
+        for key, label in TOOLS:
             action = self._action(label, lambda checked, key=key: self.view.set_tool(key))
-            action.setToolTip(description)
             action.setCheckable(True)
             group.addAction(action)
             self.tool_actions[key] = action
-            tools_menu.addAction(action)
-            rail.addAction(action)
-            button = rail.widgetForAction(action)
-            button.setMinimumWidth(105)
-        tools_menu.addSeparator()
-        tools_menu.addAction(self.import_action)
-        rail.addSeparator()
-        import_button = rail.addAction("Изображение…")
-        import_button.setToolTip(self.import_action.text())
-        import_button.triggered.connect(self.import_image)
+            self.tool_buttons[key] = self._button(self.tools_panel, action, key, f'{label}  {HOTKEYS[key]}')
+        self.tool_buttons['image'] = self._button(
+            self.tools_panel, self.import_action, 'image', f'Изображение  {HOTKEYS["image"]}'
+        )
+        self._button(self.history_panel, self.undo_action, 'undo', 'Отменить  Ctrl+Z')
+        self._button(self.history_panel, self.redo_action, 'redo', 'Повторить  Ctrl+Shift+Z')
+
+    def _build_header(self):
+        self.header_panel = floating_panel(self.view.viewport(), 'header')
+        self.title_editor = TitleEdit(self.header_panel)
+        self.title_editor.committed.connect(self.rename_board)
+        self.header_panel.layout().addWidget(self.title_editor)
+        self.more = QToolButton(self.header_panel)
+        self.more.setIcon(icon('more'))
+        self.more.setFixedSize(36, 36)
+        self.more.setAccessibleName('Меню доски')
+        self.more.setToolTip('Меню доски')
+        self.more.clicked.connect(self._open_board_menu)
+        PopupState(self.board_menu, self.more)
+        self.header_panel.layout().addWidget(self.more)
+
+    def _open_board_menu(self):
+        from PyQt6.QtCore import QPoint
+        self.more.setDown(False)
+        self.board_menu._prepare_rows()
+        self.board_menu.ensurePolished()
+        first = self.board_menu.actions()[0]
+        inset = self.board_menu.actionGeometry(first).left()
+        point = self.more.mapToGlobal(QPoint(-inset, 0))
+        point.setY(self.header_panel.mapToGlobal(QPoint(0, self.header_panel.height() + 8)).y())
+        self.board_menu.popup(point)
+
+    def _build_zoom(self):
+        self.zoom_panel = floating_panel(self.view.viewport(), 'zoom')
+        self.zoom_out = self._button(self.zoom_panel, self._action('Уменьшить', lambda: self.step_zoom(-1)), 'minus', 'Уменьшить')
+        self.zoom_status = QToolButton(self.zoom_panel)
+        self.zoom_status.setFixedSize(66, 36)
+        self.zoom_status.setAccessibleName('Масштаб')
+        self.zoom_menu = zoom_menu = BoardMenu(parent=self.zoom_status)
+        zoom_menu.centered = True
+        for percent in (10, 50, 100, 200, 400, 800):
+            action = zoom_menu.addAction(f'{percent}%')
+            action.triggered.connect(lambda checked=False, value=percent: self.view.set_zoom(value / 100))
+        self.zoom_status.clicked.connect(self._open_zoom_menu)
+        PopupState(zoom_menu, self.zoom_status)
+        self.zoom_panel.layout().addWidget(self.zoom_status)
+        self.zoom_in = self._button(self.zoom_panel, self._action('Увеличить', lambda: self.step_zoom(1)), 'plus', 'Увеличить')
+        self.zoom_in.setFixedSize(36, 36)
+        self.zoom_out.setFixedSize(36, 36)
+        self.floating_panels = [self.tools_panel, self.history_panel, self.header_panel, self.zoom_panel]
+        for panel in self.floating_panels:
+            panel.installEventFilter(self)
+
+    def _open_zoom_menu(self):
+        from PyQt6.QtCore import QPoint
+        self.zoom_menu._prepare_rows()
+        self.zoom_menu.ensurePolished()
+        size = self.zoom_menu.sizeHint()
+        point = self.zoom_panel.mapToGlobal(QPoint((self.zoom_panel.width() - size.width()) // 2, -size.height() - 8))
+        self.zoom_menu.popup(point)
+
+    def step_zoom(self, direction):
+        percent = round(self.view.zoom * 100, 8)
+        values = [value for value in ZOOM_STEPS if (value - percent) * direction > 0]
+        if values:
+            self.view.set_zoom((min(values) if direction > 0 else max(values)) / 100)
+
+    def rename_board(self, title):
+        try:
+            title = validate_title(title)
+        except ValueError:
+            return
+        self.view.finish_interaction()
+        if title != (self.view.scene().title or 'Новая доска'):
+            self.view.undo_stack.push(RenameCommand(self.view.scene(), title))
+        self._set_title()
+        self._position_panels()
+
+    def _position_panels(self):
+        if not hasattr(self, 'floating_panels'):
+            return
+        viewport = self.view.viewport()
+        size = 30 if viewport.height() < 500 else 42
+        for panel in (self.tools_panel, self.history_panel):
+            for button in panel.findChildren(QToolButton):
+                button.setFixedSize(size, size)
+        for panel in self.floating_panels:
+            panel.adjustSize()
+        if hasattr(self, 'notification'):
+            self.notification.setFixedWidth(max(200, viewport.width() - 180))
+            self.notification.adjustSize()
+        self._anchor_panels()
+
+    def _anchor_panels(self):
+        viewport = self.view.viewport()
+        total = self.tools_panel.height() + self.history_panel.height() + 8
+        top = max(64, (viewport.height() - total) // 2)
+        self.tools_panel.move(10, top)
+        self.history_panel.move(10, top + self.tools_panel.height() + 8)
+        self.header_panel.move(10, 10)
+        self.zoom_panel.move(viewport.width() - self.zoom_panel.width() - 10,
+                             viewport.height() - self.zoom_panel.height() - 10)
+        if hasattr(self, 'notification') and self.notification.isVisible():
+            self.notification.move(80, 68)
+        self.properties.reposition()
+
+    def _show_notification(self, message):
+        self.notification.setText(message)
+        self.notification.setVisible(bool(message))
+        self._position_panels()
+        self.notification.raise_()
+
+    def eventFilter(self, watched, event):
+        if event.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress) and self.isActiveWindow():
+            # Windows scan codes identify physical keys regardless of layout.
+            scan = event.nativeScanCode()
+            ctrl = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
+            shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            alt = bool(event.modifiers() & (Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier))
+            commands = {0x31: self.new_action, 0x18: self.open_action,
+                        0x1f: self.save_as_action if shift else self.save_action}
+            focus = QApplication.focusWidget()
+            if focus is self.view or focus is self.view.viewport() or focus is None:
+                commands.update({0x2c: self.redo_action if shift else self.undo_action,
+                                 0x2e: self.copy_action, 0x2f: self.paste_action})
+            action = commands.get(scan) if ctrl and not alt else None
+            if action is not None:
+                if event.type() == QEvent.Type.KeyPress:
+                    action.trigger()
+                event.accept()
+                return True
+        if watched is self.view.viewport() and event.type() == QEvent.Type.Resize:
+            QTimer.singleShot(0, self._position_panels)
+        elif watched in getattr(self, 'floating_panels', ()) and event.type() == QEvent.Type.Enter:
+            self.view.hide_tool_cursor()
+        return super().eventFilter(watched, event)
+
+    def _refresh_history(self, *args):
+        editor = self.view._editor
+        self.undo_action.setEnabled(editor.document().isUndoAvailable() if editor else self.view.undo_stack.canUndo())
+        self.redo_action.setEnabled(editor.document().isRedoAvailable() if editor else self.view.undo_stack.canRedo())
 
     def _build_properties(self):
-        dock = QDockWidget("Свойства", self)
-        dock.setFeatures(QDockWidget.DockWidgetFeature.NoDockWidgetFeatures)
-        dock.setMinimumWidth(270)
-        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
-        scroll = QScrollArea(dock)
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        dock.setWidget(scroll)
-
-        content = QWidget()
-        scroll.setWidget(content)
-        layout = QVBoxLayout(content)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-
         self.properties = PropertyPanel(self.view)
-        self.properties.saveRequested.connect(self._prompt_preset_name)
-        self.properties.presetRequested.connect(self.apply_brush_preset)
-        layout.addWidget(self.properties)
+        self.grid_action = self._view_switch("Показывать сетку", "grid_visible")
+        self.grid_snap_action = self._view_switch("Привязка к сетке", "grid_snap")
+        self.object_snap_action = self._view_switch("Привязка к объектам", "object_snap")
+        self.center_action = QAction("Вернуть фокус в центр холста", self)
+        self.center_action.triggered.connect(self._center_document)
+        self.view_menu.addAction(self.center_action)
 
-        view_options = QGroupBox("Холст")
-        view_layout = QVBoxLayout(view_options)
-        view_layout.setSpacing(4)
-        self.grid_action = self._view_switch("Показывать сетку", "grid_visible", view_layout)
-        self.grid_snap_action = self._view_switch("Привязка к сетке", "grid_snap", view_layout)
-        self.object_snap_action = self._view_switch(
-            "Привязка к объектам", "object_snap", view_layout
-        )
-        outer = QVBoxLayout()
-        outer.setContentsMargins(12, 0, 12, 12)
-        outer.addWidget(view_options)
-        layout.addLayout(outer)
-        layout.addStretch()
-
-    def _view_switch(self, label, attribute, layout):
+    def _view_switch(self, label, attribute):
         action = QAction(label, self)
         action.setCheckable(True)
         action.setChecked(getattr(self.view, attribute))
         self.view_menu.addAction(action)
-        checkbox = QCheckBox(label)
-        checkbox.setChecked(action.isChecked())
-        checkbox.toggled.connect(action.setChecked)
-        action.toggled.connect(checkbox.setChecked)
         action.toggled.connect(lambda value: self._set_view_option(attribute, value))
-        layout.addWidget(checkbox)
         return action
 
     def _set_view_option(self, attribute, value):
@@ -220,14 +355,13 @@ class MainWindow(DocumentLifecycle, QMainWindow):
 
     def _refresh_selection(self):
         self.properties.refresh()
-        selected = bool(self.view.scene().selectedItems())
-        self.front_action.setEnabled(selected)
-        self.back_action.setEnabled(selected)
         self._refresh_status()
 
     def _refresh_status(self):
-        self.selection_status.setText(f"Выбрано: {len(self.view.scene().selectedItems())}")
-        self.zoom_status.setText(f"Масштаб: {self.view.zoom:.0%}   ")
+        self.zoom_status.setText(f'{self.view.zoom:.0%}')
+        self.zoom_out.setEnabled(self.view.zoom > .1 + 1e-9)
+        self.zoom_in.setEnabled(self.view.zoom < 8 - 1e-9)
+        self._refresh_history()
 
     def import_image(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -240,36 +374,3 @@ class MainWindow(DocumentLifecycle, QMainWindow):
                 self.view.set_tool("select")
             except (OSError, ValueError) as exc:
                 QMessageBox.warning(self, "Не удалось добавить изображение", str(exc))
-
-    def _prompt_preset_name(self):
-        name, accepted = QInputDialog.getText(self, "Пресет кисти", "Имя пресета")
-        if accepted:
-            self.save_current_preset(name)
-
-    def save_current_preset(self, name):
-        style = self.properties.stroke_preset()
-        if style is None:
-            return
-        name = name.strip()
-        new_preset = dict(name=name, **style)
-        replacements = [new_preset if p["name"] == name else p for p in self.presets]
-        if all(p["name"] != name for p in self.presets):
-            replacements.append(new_preset)
-        try:
-            self.data_dir.mkdir(parents=True, exist_ok=True)
-            save_presets(self.presets_path, replacements)
-        except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, "Не удалось сохранить пресет", str(exc))
-            return
-        self.presets = replacements
-        self.properties.set_presets(self.presets, name)
-
-    def apply_brush_preset(self, style):
-        selected = self.view.scene().selectedItems()
-        selected_strokes = self.view.tool == "select" and any(
-            isinstance(item, StrokeItem) for item in selected
-        )
-        if not selected_strokes:
-            self.view.set_tool(style["mode"])
-        self.view.apply_style(style, strokes_only=True)
-        self.properties.refresh()

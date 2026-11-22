@@ -1,7 +1,10 @@
+import ctypes
+import sys
 import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
@@ -37,11 +40,45 @@ class WindowTest(unittest.TestCase):
     def payload(self, obj):
         return self.scene.by_id[obj.id].payload()
 
+    def test_application_pin_icon(self):
+        from board_app.__main__ import make_app
+
+        self.addCleanup(self.app.setWindowIcon, self.app.windowIcon())
+        app = make_app()
+        self.assertFalse(app.windowIcon().isNull())
+        self.assertEqual(app.windowIcon().availableSizes()[0].width(), 128)
+        self.assertEqual(self.window.windowIcon().cacheKey(), app.windowIcon().cacheKey())
+
+    def test_native_title_bar_colors(self):
+        if (sys.platform != "win32" or sys.getwindowsversion().build < 22000
+                or self.app.platformName() != "windows"):
+            self.skipTest("Requires the native Qt platform on Windows 11")
+
+        dwmapi = ctypes.windll.dwmapi
+        set_attribute = dwmapi.DwmSetWindowAttribute
+        applied = {}
+
+        def record_attribute(hwnd, attribute, data, size):
+            result = set_attribute(hwnd, attribute, data, size)
+            if result == 0:
+                color = ctypes.cast(data, ctypes.POINTER(ctypes.c_uint32)).contents.value
+                applied[hwnd.value, attribute] = color
+            return result
+
+        with patch.object(dwmapi, "DwmSetWindowAttribute", side_effect=record_attribute):
+            self.window.show()
+            self.app.processEvents()
+
+        hwnd = int(self.window.winId())
+        self.assertEqual(applied.get((hwnd, 35)), 0xFFFFFF)
+        self.assertEqual(applied.get((hwnd, 36)), 0x000000)
+
     def test_text_properties_apply_through_controls(self):
         self.select(self.text)
         panel = self.window.properties
         panel.font_size.setValue(25.5)
-        panel.alignment.setCurrentIndex(panel.alignment.findData("right"))
+        panel.alignment.click()
+        panel.alignment_buttons['right'].click()
         panel.bold.click()
         panel.italic.click()
         panel.underline.click()
@@ -57,7 +94,7 @@ class WindowTest(unittest.TestCase):
         self.select(self.stroke)
         panel = self.window.properties
         panel.width.setValue(8)
-        panel.mode.setCurrentIndex(panel.mode.findData("brush"))
+        panel.mode.click()
         panel.set_color("#123456")
         self.assertEqual(
             self.payload(self.stroke),
@@ -71,9 +108,9 @@ class WindowTest(unittest.TestCase):
         self.scene.set_document(BoardDocument([different, self.stroke]))
         self.select(different, self.stroke)
         panel = self.window.properties
-        self.assertEqual(panel.mode.currentIndex(), -1)
+        self.assertIsNone(panel.mode_value)
         self.assertEqual(panel.width.text(), "Разные")
-        self.assertEqual(panel.color.text(), "Разные")
+        self.assertIn("разные", panel.color.toolTip())
         self.assertEqual(self.window.view.undo_stack.count(), 0)
 
     def test_tiny_uniform_width_survives_refresh(self):
@@ -85,37 +122,6 @@ class WindowTest(unittest.TestCase):
         panel.width.interpretText()
         self.assertEqual(self.payload(self.stroke)["width"], 1e-9)
         self.assertEqual(self.window.view.undo_stack.count(), 0)
-
-    def test_named_preset_restored_and_applied_to_drawing_defaults(self):
-        from board_app.window import MainWindow
-
-        view = self.window.view
-        view.set_tool("highlighter")
-        self.window.properties.width.setValue(13)
-        self.window.properties.set_color("#010203")
-        self.window.save_current_preset("Заметки")
-        self.window.close()
-        reopened = MainWindow(self.data_dir)
-        self.addCleanup(reopened.close)
-        reopened.view.set_tool("brush")
-        reopened.properties.presets.setCurrentIndex(0)
-        reopened.properties.apply_preset.click()
-        self.assertEqual(reopened.view.tool, "highlighter")
-        self.assertEqual(reopened.view.stroke_styles["highlighter"],
-                         {"color": "#010203", "width": 13})
-        self.assertEqual(reopened.view.undo_stack.count(), 0)
-
-    def test_presets_reject_bad_mode_without_replacing_existing_file(self):
-        from board_app.storage import load_presets, save_presets
-
-        path = self.data_dir / "presets.json"
-        good = dict(name="Мой стиль", color="#aa22cc", width=5, mode="brush")
-        save_presets(path, [good])
-        for bad in ({"mode": "eraser"}, {"width": True}, {"color": "#fff"},
-                    {"font_size": 12}, {"name": "  "}):
-            with self.subTest(bad=bad), self.assertRaises(ValueError):
-                save_presets(path, [{**good, **bad}])
-        self.assertEqual(load_presets(path), [good])
 
     def test_view_switches_are_independent(self):
         window = self.window
@@ -132,15 +138,15 @@ class WindowTest(unittest.TestCase):
         self.assertEqual(flags(), (False, False, False))
         self.assertEqual(view.undo_stack.count(), 0)
 
-    def test_layer_actions_and_history_use_the_board_view(self):
+    def test_layer_buttons_and_history_use_the_board_view(self):
         self.select(self.text)
-        self.window.front_action.trigger()
+        self.window.properties.front.click()
         self.assertGreater(self.scene.by_id[self.text.id].zValue(),
                            self.scene.by_id[self.image.id].zValue())
         self.window.undo_action.trigger()
         self.assertEqual(self.scene.document(), self.document)
         self.window.redo_action.trigger()
-        self.window.back_action.trigger()
+        self.window.properties.back.click()
         self.assertEqual(self.scene.document(), self.document)
 
     def test_undo_action_during_text_edit_uses_local_history(self):
@@ -163,31 +169,13 @@ class WindowTest(unittest.TestCase):
         self.assertIn(self.text.id, self.scene.by_id)
         view.finish_interaction()
 
-    def test_brush_preset_leaves_selected_text_and_text_defaults_unchanged(self):
-        view = self.window.view
-        view.set_tool("brush")
-        self.window.properties.set_color("#123456")
-        self.window.properties.width.setValue(9)
-        self.window.save_current_preset("Пометки")
-        view.set_tool("select")
-        text_defaults = view.text_style.copy()
-        self.select(self.text, self.stroke)
-        self.window.properties.apply_preset.click()
-
-        self.assertEqual(self.payload(self.text), self.text.payload)
-        self.assertEqual(view.text_style, text_defaults)
-        self.assertEqual(self.payload(self.stroke),
-                         {**self.stroke.payload, "mode": "brush", "width": 9, "color": "#123456"})
-        self.assertEqual(view.undo_stack.count(), 1)
-
-    def test_matching_preset_preserves_redo_branch(self):
+    def test_matching_color_preserves_redo_branch(self):
         self.select(self.stroke)
-        self.window.save_current_preset("Текущая кисть")
+        color = self.stroke.payload["color"]
         self.window.properties.width.setValue(12)
         self.window.undo_action.trigger()
         self.assertTrue(self.window.view.undo_stack.canRedo())
-
-        self.window.properties.apply_preset.click()
+        self.window.properties.set_color(color)
         self.assertTrue(self.window.view.undo_stack.canRedo())
         self.window.redo_action.trigger()
         self.assertEqual(self.payload(self.stroke)["width"], 12)

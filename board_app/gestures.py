@@ -3,7 +3,7 @@ from PyQt6.QtCore import QPointF, QRect, QRectF, Qt
 from PyQt6.QtGui import QPainterPath, QPainterPathStroker
 from PyQt6.QtWidgets import QRubberBand
 
-from board_app.items import ImageItem, StrokeItem, item_to_data
+from board_app.items import ImageItem, TextItem, StrokeItem, item_to_data
 from board_app.model import MAX_BOARD_NUMBER, ObjectData
 from board_app.snapping import SnapIndex
 
@@ -17,7 +17,10 @@ class Gesture:
         self.view = view
         self.scene = view.scene()
         self.before = self.scene.document().objects
-        self.pixel = event.position().toPoint()
+        self.position = self.current_position = event.position()
+        self.pixel = self.position.toPoint()
+        self.locked_axis = None
+        self.modifiers = event.modifiers()
         self.start = self.last = view.mapToScene(self.pixel)
         self.mode = view.tool
         self.band = None
@@ -35,14 +38,17 @@ class Gesture:
 
     def start_selection(self, event):
         additive = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
-        if isinstance(self.item, ImageItem):
+        if isinstance(self.item, (ImageItem, TextItem)):
             self.corner = self.item.corner_at(self.start, 5 / self.view.zoom)
             if self.corner:
                 self.mode = "resize"
                 self.original = item_to_data(self.item)
+                self.item._resize_original_size = (self.item.boundingRect().width(), self.item.boundingRect().height())
                 x, y = self.item.CORNERS[self.corner]
                 rect = self.item.boundingRect()
                 self.offset = self.item.mapToScene(QPointF(x * rect.width(), y * rect.height())) - self.start
+                self.snap_index = SnapIndex([i.sceneBoundingRect() for i in self.scene.by_id.values()
+                                            if i is not self.item])
                 return
         if self.item is None:
             self.mode = "marquee"
@@ -50,8 +56,10 @@ class Gesture:
                 self.scene.clearSelection()
             self.initial = set(self.scene.selectedItems())
             self.band = QRubberBand(QRubberBand.Shape.Rectangle, self.view.viewport())
+            self.band.setStyleSheet('border: 1px solid #2553c7; background: transparent;')
             return
         self.mode = "move"
+        self.start = self.last = self.view.viewportTransform().inverted()[0].map(self.position)
         if not additive and not self.item.isSelected():
             self.scene.clearSelection()
         self.item.setSelected(True)
@@ -63,7 +71,17 @@ class Gesture:
                                     if i not in self.origins])
         self.dragged = False
 
-    def update(self, pixel):
+    def update(self, position, modifiers=Qt.KeyboardModifier.NoModifier):
+        self.current_position = position
+        self.modifiers = modifiers
+        if self.mode == "move":
+            if self.dragged or (position - self.position).manhattanLength() >= 3:
+                self.dragged = True
+                point = self.view.viewportTransform().inverted()[0].map(position)
+                self.move(point - self.start, modifiers)
+            return
+
+        pixel = position.toPoint()
         point = self.view.mapToScene(pixel)
         if self.mode in ("brush", "highlighter"):
             delta = point - self.start
@@ -75,6 +93,24 @@ class Gesture:
             self.erase(point)
         elif self.mode == "resize":
             self.item.resize_from_corner(self.corner, point + self.offset, self.original)
+            guides = []
+            if isinstance(self.item, ImageItem) and not modifiers & Qt.KeyboardModifier.ControlModifier and pixel != self.pixel:
+                bounds = self.item.sceneBoundingRect()
+                sides = self.item.CORNERS[self.corner]
+                span = max(bounds.width(), bounds.height())
+                limits = tuple(limit / span - 1 for limit in self.item.resize_span_limits(self.corner, self.original))
+                result = self.snap_index.snap_resize(bounds, sides, self.view.zoom,
+                    self.view.grid_snap and self.view.grid_visible, self.view.object_snap,
+                    self.view.grid_step, limits)
+                edge = QPointF(bounds.right() if sides[0] else bounds.left(),
+                               bounds.bottom() if sides[1] else bounds.top())
+                self.item.resize_from_corner(self.corner, edge + QPointF(result.dx, result.dy), self.original)
+                actual = self.item.sceneBoundingRect()
+                final_edge = QPointF(actual.right() if sides[0] else actual.left(),
+                                    actual.bottom() if sides[1] else actual.top())
+                if (final_edge - edge - QPointF(result.dx, result.dy)).manhattanLength() < 1e-6:
+                    guides = result.guides
+            self.view.set_guides(guides)
         elif self.mode == "marquee":
             rect = QRect(self.pixel, pixel).normalized()
             self.band.setGeometry(rect)
@@ -83,15 +119,20 @@ class Gesture:
             hits = set(self.scene.items(region)) if pixel != self.pixel else set()
             for i in self.scene.by_id.values():
                 i.setSelected(i in self.initial or i in hits)
-        elif self.mode == "move":
-            if self.dragged or (pixel - self.pixel).manhattanLength() >= 3:
-                self.dragged = True
-                self.move(point - self.start)
         self.last = point
 
-    def move(self, delta):
+    def move(self, delta, modifiers=Qt.KeyboardModifier.NoModifier):
         view = self.view
-        result = self.snap_index.snap(self.bounds.translated(delta), view.zoom, view.grid_snap, view.object_snap)
+        if modifiers & Qt.KeyboardModifier.ShiftModifier:
+            if self.locked_axis is None:
+                self.locked_axis = 1 if abs(delta.x()) >= abs(delta.y()) else 0
+            delta = QPointF(delta.x(), 0) if self.locked_axis == 1 else QPointF(0, delta.y())
+        else:
+            self.locked_axis = None
+        enabled = not modifiers & Qt.KeyboardModifier.ControlModifier
+        result = self.snap_index.snap(self.bounds.translated(delta), view.zoom,
+            enabled and view.grid_snap and view.grid_visible, enabled and view.object_snap,
+            view.grid_step, self.locked_axis)
         dx = delta.x() + result.dx
         dy = delta.y() + result.dy
         xs = [p.x() for p in self.origins.values()]
@@ -101,8 +142,7 @@ class Gesture:
         dy = max(-limit - min(ys), min(limit - max(ys), dy))
         for item, origin in self.origins.items():
             item.setPos(origin + QPointF(dx, dy))
-        view.guides = result.guides
-        view.viewport().update()
+        view.set_guides(result.guides)
 
     def erase(self, point):
         radius = 3 / self.view.zoom
@@ -123,9 +163,8 @@ class Gesture:
         if self.band:
             self.band.hide()
             self.band.deleteLater()
-        self.view.guides = []
-        self.view.viewport().update()
-        labels = {"move": "Перемещение", "resize": "Размер изображения", "eraser": "Ластик",
+        self.view.set_guides([])
+        labels = {"move": "Перемещение", "resize": "Размер объекта", "eraser": "Ластик",
                   "brush": "Штрих", "highlighter": "Хайлайтер"}
         if self.mode in labels:
             self.view.commit(self.before, labels[self.mode])

@@ -7,6 +7,24 @@ from PyQt6.QtGui import QUndoCommand
 from board_app.model import ObjectData
 
 
+class RenameCommand(QUndoCommand):
+    def __init__(self, scene, title):
+        super().__init__('Переименовать доску')
+        self.scene = scene
+        self.before, self.after = scene.title, title
+        self.setObsolete(self.before == self.after)
+
+    def _apply(self, title):
+        self.scene.title = title
+        self.scene.documentChanged.emit()
+
+    def redo(self):
+        self._apply(self.after)
+
+    def undo(self):
+        self._apply(self.before)
+
+
 class DocumentCommand(QUndoCommand):
     def __init__(self, controller, before: list[ObjectData], after: list[ObjectData], label: str):
         super().__init__(label)

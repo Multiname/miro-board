@@ -12,6 +12,36 @@ from PyQt6.QtGui import QImageReader
 FORMAT_VERSION = 1
 MAX_BOARD_NUMBER = 1_000_000
 MAX_IMAGE_PIXELS = 32_000_000
+MAX_TITLE_LENGTH = 100
+INVALID_TITLE_CHARACTER = re.compile(r'[\x00-\x1f\u2028\u2029]')
+
+
+def default_settings():
+    return {
+        "text": dict(color="#202124", font_size=16, alignment="left", bold=False,
+                     italic=False, underline=False),
+        "brush": dict(color="#263238", width=4),
+        "highlighter": dict(color="#ffcc00", width=16),
+    }
+
+
+def validate_settings(raw):
+    if not isinstance(raw, dict):
+        raise ValueError("Некорректные настройки доски.")
+    result = default_settings()
+    text_style = raw.get("text", result["text"])
+    if not isinstance(text_style, dict):
+        raise ValueError("Некорректные настройки текста.")
+    text = _text_payload(dict(text_style, text=""))
+    text.pop("text")
+    result["text"] = text
+    for mode in ("brush", "highlighter"):
+        style = raw.get(mode, result[mode])
+        if not isinstance(style, dict):
+            raise ValueError("Некорректные настройки штриха.")
+        result[mode] = dict(color=_color(style.get("color")),
+                            width=_number(style.get("width"), "width", positive=True))
+    return result
 
 
 @dataclass
@@ -27,6 +57,8 @@ class ObjectData:
 @dataclass
 class BoardDocument:
     objects: list[ObjectData] = field(default_factory=list)
+    settings: dict = field(default_factory=default_settings)
+    title: str | None = 'Новая доска'
 
     def to_dict(self) -> dict:
         objects = []
@@ -35,7 +67,13 @@ class BoardDocument:
             entry = _read_object(vars(obj), from_json=False)
             _check_unique(entry.id, seen)
             objects.append(vars(entry))
-        return {"version": FORMAT_VERSION, "objects": objects}
+        data = {"version": FORMAT_VERSION, "objects": objects}
+        if self.title is not None:
+            data['title'] = validate_title(self.title)
+        settings = validate_settings(self.settings)
+        if settings != default_settings():
+            data["settings"] = settings
+        return data
 
     @classmethod
     def from_dict(cls, data: dict) -> "BoardDocument":
@@ -53,7 +91,15 @@ class BoardDocument:
             obj = _read_object(raw, from_json=True)
             _check_unique(obj.id, seen)
             objects.append(obj)
-        return cls(objects)
+        title = validate_title(data['title']) if 'title' in data else None
+        return cls(objects, validate_settings(data.get("settings", default_settings())), title)
+
+
+def validate_title(title):
+    if (not isinstance(title, str) or not title.strip() or len(title) > MAX_TITLE_LENGTH
+            or INVALID_TITLE_CHARACTER.search(title)):
+        raise ValueError(f'Название должно содержать от 1 до {MAX_TITLE_LENGTH} символов без переносов строки.')
+    return title.strip()
 
 
 def _check_unique(object_id: str, seen: set[str]) -> None:
@@ -132,6 +178,9 @@ def _text_payload(raw: dict) -> dict:
         if type(value) is not bool:
             raise ValueError(f"Поле «{name}» должно иметь логическое значение.")
         payload[name] = value
+    for name in ("width", "height"):
+        if name in raw:
+            payload[name] = _number(raw[name], name, positive=True)
     return payload
 
 

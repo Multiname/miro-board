@@ -1,24 +1,34 @@
 """Graphics view, editing sessions and board actions."""
 from dataclasses import replace
+import json
+from uuid import uuid4
 from math import ceil, floor
 from pathlib import Path
 
-from PyQt6.QtCore import QEvent, QLineF, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QImageReader, QKeySequence, QPainter, QPen, QUndoStack
-from PyQt6.QtWidgets import QGraphicsView
+from PyQt6.QtCore import QBuffer, QIODevice, QMimeData, QPointF, QRectF, QEvent, QLineF, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QImageReader, QKeySequence, QPainter, QPen, QRegion, QUndoStack
+from PyQt6.QtWidgets import QApplication, QGraphicsView, QMessageBox
 
 from board_app.gestures import Gesture, bounded
 from board_app.history import DocumentCommand
-from board_app.items import ImageItem, StrokeItem, TextItem, item_to_data
-from board_app.model import BoardDocument, ObjectData, MAX_BOARD_NUMBER
+from board_app.items import ImageItem, StrokeItem, TextItem, item_to_data, make_item
+from board_app.model import BoardDocument, ObjectData, MAX_BOARD_NUMBER, validate_settings
 from board_app.scene import BoardScene
 from board_app.storage import MAX_FILE_SIZE
+from board_app.snapping import GRID_SUBDIVISIONS, visible_grid_layers, visible_grid_step
+from board_app.icons import tool_cursor
+
+
+OBJECT_MIME = "application/x-local-board-objects+json"
 
 
 class BoardView(QGraphicsView):
+    viewportMoved = pyqtSignal()
+    panningChanged = pyqtSignal(bool)
     editingTextChanged = pyqtSignal()
     toolChanged = pyqtSignal(str)
     zoomChanged = pyqtSignal(float)
+    importRequested = pyqtSignal()
 
     def __init__(self, parent=None, scene=None):
         super().__init__(parent)
@@ -26,32 +36,70 @@ class BoardView(QGraphicsView):
         self.undo_stack = QUndoStack(self)
         self.scene().documentResetting.connect(self._reset)
         self.tool = "select"
-        self.grid_visible = self.grid_snap = self.object_snap = True
-        self.text_style = dict(color="#202124", font_size=16, alignment="left", bold=False,
-                               italic=False, underline=False)
-        self.stroke_styles = {"brush": dict(color="#263238", width=4),
-                              "highlighter": dict(color="#ffcc00", width=16)}
+        self._grid_visible = self.grid_snap = self.object_snap = True
         self.guides = []
         self._gesture = self._editor = self._pan = None
+        self._pan_remainder = QPointF()
+        self._pointer = None
+        self.setMouseTracking(True)
         self.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing)
         self.setTransformationAnchor(self.ViewportAnchor.NoAnchor)
+        self.setResizeAnchor(self.ViewportAnchor.AnchorViewCenter)
         self.setBackgroundBrush(QColor("#ffffff"))
         self.centerOn(0, 0)
+
+    @property
+    def text_style(self):
+        return self.scene().settings["text"]
+
+    @property
+    def stroke_styles(self):
+        return {mode: self.scene().settings[mode] for mode in ("brush", "highlighter")}
 
     @property
     def zoom(self):
         return self.transform().m11()
 
+    @property
+    def grid_visible(self):
+        return self._grid_visible
+
+    @grid_visible.setter
+    def grid_visible(self, visible):
+        if visible != self._grid_visible:
+            self._grid_visible = visible
+            self.resetCachedContent()
+            self.viewport().update()
+
+    @property
+    def grid_step(self):
+        return visible_grid_step(self.zoom)
+
+    def set_guides(self, guides):
+        if guides == self.guides:
+            return
+        transform = self.viewportTransform()
+        dirty = QRegion()
+        for line in (*self.guides, *guides):
+            line = transform.map(line)
+            bounds = QRectF(line.p1(), line.p2()).normalized().adjusted(-2, -2, 2, 2)
+            dirty += bounds.toAlignedRect()
+        self.guides = guides
+        self.viewport().update(dirty)
+
     def _reset(self):
         self.finish_interaction()
+        self.hide_tool_cursor()
         self.undo_stack.clear()
 
     def set_tool(self, tool):
         if tool not in ("select", "text", "brush", "highlighter", "eraser"):
             raise ValueError("Неизвестный инструмент.")
         self.finish_interaction()
+        previous_ring = self._cursor_ring()
         self.tool = tool
-        self.viewport().setCursor(Qt.CursorShape.ArrowCursor if tool == "select" else Qt.CursorShape.CrossCursor)
+        self._update_cursor()
+        self._update_cursor_ring(previous_ring)
         self.toolChanged.emit(tool)
 
     def top_z(self):
@@ -61,10 +109,6 @@ class BoardView(QGraphicsView):
         after = self.scene().document().objects
         if before != after:
             self.undo_stack.push(DocumentCommand(self.scene(), before, after, label))
-
-    @property
-    def interaction_active(self):
-        return self._gesture is not None or self._editor is not None
 
     @property
     def gesture_active(self):
@@ -91,9 +135,11 @@ class BoardView(QGraphicsView):
                 self.scene().remove(item)
                 changed()
             self.commit(before, "Ввод текста")
+            changed()
         item.edit_finished.connect(finished)
         item.begin_edit()
         item.document().contentsChanged.connect(changed)
+        changed()
 
     def undo(self):
         if self._editor is not None:
@@ -112,8 +158,12 @@ class BoardView(QGraphicsView):
     def _hit(self, pixel):
         point = self.mapToScene(pixel)
         for item in self.scene().selectedItems():
-            if isinstance(item, ImageItem) and item.corner_at(point, 5 / self.zoom):
+            if isinstance(item, (ImageItem, TextItem)) and item.corner_at(point, 5 / self.zoom):
                 return item
+        if self.tool == "select":
+            for candidate in self.scene().items():
+                if candidate.parentItem() is None and candidate.boundingRect().contains(candidate.mapFromScene(point)):
+                    return candidate
         item = self.itemAt(pixel)
         while item is not None and item.parentItem() is not None:
             item = item.parentItem()
@@ -122,22 +172,37 @@ class BoardView(QGraphicsView):
     def mousePressEvent(self, event):
         pixel = event.position().toPoint()
         if event.button() == Qt.MouseButton.MiddleButton:
-            self._pan = pixel
+            self.hide_tool_cursor()
+            self._pan = event.position()
+            self.panningChanged.emit(True)
             self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
             return
         if event.button() != Qt.MouseButton.LeftButton:
             return super().mousePressEvent(event)
+        self._set_pointer(event.position())
         item = self._hit(pixel)
         if self._editor is not None and item is self._editor:
             return super().mousePressEvent(event)
         self.finish_interaction()
+        if self.tool != 'select':
+            self.scene().clearSelection()
         if self.tool == "text":
             before = self.scene().document().objects
             point = self.mapToScene(pixel)
             item = self.scene().insert(ObjectData(kind="text", x=bounded(point.x()), y=bounded(point.y()),
                 z=self.top_z(), payload=dict(self.text_style, text="")))
+            self.set_tool("select")
             self._edit(item, before, new=True)
+        elif (self.tool == 'select' and isinstance(item, TextItem) and item.isSelected()
+              and not event.modifiers() & (Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.ControlModifier)
+              and not item.corner_at(self.mapToScene(pixel), 5 / self.zoom)
+              and item.document().documentLayout().hitTest(
+                  item.mapFromScene(self.mapToScene(pixel)), Qt.HitTestAccuracy.ExactHit) >= 0):
+            # Keep the press in object mode until release distinguishes a
+            # click from dragging. An active editor still receives Qt events.
+            self._gesture = Gesture(self, event, item)
+            self._gesture.edit_on_click = True
         else:
             self._gesture = Gesture(self, event, item)
         event.accept()
@@ -145,32 +210,79 @@ class BoardView(QGraphicsView):
     def mouseDoubleClickEvent(self, event):
         item = self._hit(event.position().toPoint())
         if self.tool == "select" and isinstance(item, TextItem) and event.button() == Qt.MouseButton.LeftButton:
+            corner = item.corner_at(self.mapToScene(event.position().toPoint()), 5 / self.zoom)
+            if corner:
+                self.finish_interaction()
+                before = self.scene().document().objects
+                item.fit_frame(height=corner not in ('left', 'right'))
+                self.commit(before, 'Оптимизация рамки текста')
+                event.accept()
+                return
             if self._editor is not item:
                 self.finish_interaction()
                 self._edit(item, self.scene().document().objects)
         super().mouseDoubleClickEvent(event)
 
     def mouseMoveEvent(self, event):
-        pixel = event.position().toPoint()
+        position = event.position()
+        pixel = position.toPoint()
+        if self._gesture is None and self._pan is None and self.viewport().childAt(pixel) is not None:
+            self.hide_tool_cursor()
+            event.accept()
+            return
         if self._pan is not None:
-            delta = pixel - self._pan
-            self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - delta.x())
-            self.verticalScrollBar().setValue(self.verticalScrollBar().value() - delta.y())
-            self._pan = pixel
-        elif self._gesture is not None:
-            self._gesture.update(pixel)
+            self._pan_to(position)
         else:
-            return super().mouseMoveEvent(event)
+            self._set_pointer(position)
+            if self._gesture is not None:
+                self._gesture.update(position, event.modifiers())
+            elif self.tool not in ("brush", "highlighter"):
+                super().mouseMoveEvent(event)
+                self._update_cursor(pixel)
+                return
         event.accept()
+
+    def _pan_to(self, position):
+        delta = position - self._pan
+        self._pan = position
+        if delta.isNull():
+            return
+        # Scrollbars handle whole logical pixels. Keep the fraction in the
+        # view transform so the entire scene follows physical pixels at high DPI.
+        accumulated = self._pan_remainder + delta
+        whole = accumulated.toPoint()
+        remainder = accumulated - QPointF(whole)
+        adjustment = remainder - self._pan_remainder
+        self._pan_remainder = remainder
+        horizontal, vertical = self.horizontalScrollBar(), self.verticalScrollBar()
+        horizontal.setValue(horizontal.value() - whole.x())
+        vertical.setValue(vertical.value() - whole.y())
+        if not adjustment.isNull():
+            self.translate(adjustment.x() / self.zoom, adjustment.y() / self.zoom)
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.MiddleButton:
+            if self._pan is not None:
+                self._pan_to(event.position())
             self._pan = None
-            self.viewport().setCursor(Qt.CursorShape.ArrowCursor if self.tool == "select" else Qt.CursorShape.CrossCursor)
+            self.panningChanged.emit(False)
+            self._set_pointer(event.position())
+            self._update_cursor(event.position().toPoint())
         elif event.button() == Qt.MouseButton.LeftButton and self._gesture is not None:
-            self._gesture.update(event.position().toPoint())
-            self._gesture.finish()
+            self._set_pointer(event.position())
+            gesture = self._gesture
+            gesture.update(event.position(), event.modifiers())
+            gesture.finish()
             self._gesture = None
+            if getattr(gesture, 'edit_on_click', False) and not gesture.dragged:
+                item = gesture.item
+                self._edit(item, self.scene().document().objects)
+                position = item.document().documentLayout().hitTest(
+                    item.mapFromScene(self.mapToScene(event.position().toPoint())),
+                    Qt.HitTestAccuracy.FuzzyHit)
+                cursor = item.textCursor()
+                cursor.setPosition(max(0, position))
+                item.setTextCursor(cursor)
         else:
             return super().mouseReleaseEvent(event)
         event.accept()
@@ -185,22 +297,69 @@ class BoardView(QGraphicsView):
         after = self.mapToScene(pixel)
         self.translate(after.x() - before.x(), after.y() - before.y())
         self.zoomChanged.emit(self.zoom)
+        self.viewport().update()
         event.accept()
 
+    def set_zoom(self, target):
+        target = min(8, max(.1, target))
+        # Use the geometric viewport centre; QRect.center() rounds toward
+        # the top-left and introduces cumulative drift between zoom stops.
+        center = self.mapToScene(self.viewport().rect()).boundingRect().center()
+        self.scale(target / self.zoom, target / self.zoom)
+        self.centerOn(center)
+        self.zoomChanged.emit(self.zoom)
+        self.viewport().update()
+
     def event(self, event):
+        if event.type() in (QEvent.Type.Show, QEvent.Type.DevicePixelRatioChange):
+            # Qt scrolls its background pixmap in whole device pixels. At a
+            # fractional DPR, repeated small scrolls can shift it away from the scene.
+            mode = (self.CacheModeFlag.CacheBackground if self.viewport().devicePixelRatioF().is_integer()
+                    else self.CacheModeFlag.CacheNone)
+            self.setCacheMode(mode)
+            if event.type() == QEvent.Type.DevicePixelRatioChange:
+                self.resetCachedContent()
         if event.type() == QEvent.Type.ShortcutOverride and getattr(self, "_editor", None) is not None:
             if (event.matches(QKeySequence.StandardKey.Undo) or event.matches(QKeySequence.StandardKey.Redo)
+                    or event.matches(QKeySequence.StandardKey.Copy) or event.matches(QKeySequence.StandardKey.Paste)
                     or event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Escape)):
                 event.accept()
                 return True
         return super().event(event)
 
+    def scrollContentsBy(self, dx, dy):
+        # QGraphicsView scrolls viewport children along with the scene. Restore
+        # viewport overlays synchronously, before the next paint.
+        super().scrollContentsBy(dx, dy)
+        if getattr(self, "_pointer", None) is not None:
+            ring = self._cursor_ring()
+            if not ring.isEmpty():
+                self._update_cursor_ring(ring.translated(dx, dy))
+        self.viewportMoved.emit()
+
     def keyPressEvent(self, event):
+        physical = {0x2f: Qt.Key.Key_V, 0x14: Qt.Key.Key_T, 0x30: Qt.Key.Key_B,
+                    0x23: Qt.Key.Key_H, 0x12: Qt.Key.Key_E, 0x17: Qt.Key.Key_I}
+        key = physical.get(event.nativeScanCode(), event.key())
+        if self._update_gesture_modifiers(event, True):
+            return
         if event.key() == Qt.Key.Key_Escape:
             self.set_tool("select")
             self.scene().clearSelection()
         elif self._editor is not None:
             return super().keyPressEvent(event)
+        elif event.modifiers() == Qt.KeyboardModifier.NoModifier and key in (
+                Qt.Key.Key_V, Qt.Key.Key_T, Qt.Key.Key_B, Qt.Key.Key_H, Qt.Key.Key_E, Qt.Key.Key_I):
+            tool = {Qt.Key.Key_V: 'select', Qt.Key.Key_T: 'text', Qt.Key.Key_B: 'brush',
+                    Qt.Key.Key_H: 'highlighter', Qt.Key.Key_E: 'eraser'}.get(key)
+            if tool:
+                self.set_tool(tool)
+            else:
+                self.importRequested.emit()
+        elif event.matches(QKeySequence.StandardKey.Copy):
+            self.copy_selected()
+        elif event.matches(QKeySequence.StandardKey.Paste):
+            self.paste_clipboard()
         elif event.key() == Qt.Key.Key_Delete:
             self.delete_selected()
         elif event.matches(QKeySequence.StandardKey.Undo):
@@ -211,39 +370,190 @@ class BoardView(QGraphicsView):
             return super().keyPressEvent(event)
         event.accept()
 
-    def apply_style(self, properties, *, strokes_only=False):
-        self.finish_interaction()
-        before = self.scene().document().objects
+    def _update_gesture_modifiers(self, event, pressed):
+        modifier = {Qt.Key.Key_Shift: Qt.KeyboardModifier.ShiftModifier,
+                    Qt.Key.Key_Control: Qt.KeyboardModifier.ControlModifier}.get(event.key())
+        if self._gesture is None or modifier is None:
+            return False
+        modifiers = self._gesture.modifiers
+        modifiers = modifiers | modifier if pressed else modifiers & ~modifier
+        self._gesture.update(self._gesture.current_position, modifiers)
+        event.accept()
+        return True
+
+    def keyReleaseEvent(self, event):
+        if not self._update_gesture_modifiers(event, False):
+            super().keyReleaseEvent(event)
+
+    def apply_style(self, properties):
+        if self._gesture is not None:
+            self.finish_interaction()
+        snapshot = self.scene().document()
+        settings = snapshot.settings
+        before = snapshot.objects
         text_props = {k: v for k, v in properties.items() if k in self.text_style}
         stroke_props = {k: v for k, v in properties.items() if k in ("color", "width", "mode")}
         selected = self.scene().selectedItems()
         text_targets = []
-        if not strokes_only and self.tool in ("select", "text"):
+        if self.tool in ("select", "text"):
             text_targets = [item for item in selected if isinstance(item, TextItem)]
         stroke_targets = [i for i in selected if isinstance(i, StrokeItem) and self.tool == "select"]
         staged = []
-        if not strokes_only and (self.tool == "text" or text_targets):
-            style = dict(self.text_style, **text_props)
-            BoardDocument([ObjectData("text", payload=dict(style, text=""))]).to_dict()
-            self.text_style.update(text_props)
+        if self.tool == "text" or text_targets:
+            settings['text'].update(text_props)
         if self.tool in self.stroke_styles:
-            mode = stroke_props.get("mode", self.tool)
-            style = dict(self.stroke_styles[self.tool], **stroke_props)
-            style["mode"] = mode
-            BoardDocument([ObjectData("stroke", payload=dict(style, points=[[0, 0]]))]).to_dict()
-            self.stroke_styles[mode].update({k: style[k] for k in ("width", "color")})
-            if mode != self.tool:
-                self.set_tool(mode)
+            settings[self.tool].update({k: v for k, v in stroke_props.items() if k != 'mode'})
         for item in text_targets + stroke_targets:
             obj = item_to_data(item)
             obj.payload.update(text_props if isinstance(item, TextItem) else stroke_props)
             staged.append(obj)
+        # Validate both the object changes and defaults before mutating either.
+        BoardDocument(staged).to_dict()
+        for item in stroke_targets:
+            target_mode = stroke_props.get('mode', item.payload()['mode'])
+            settings[target_mode].update({k: v for k, v in stroke_props.items() if k != 'mode'})
+        settings = validate_settings(settings)
+        settings_changed = settings != self.scene().settings
+        previous_ring = self._cursor_ring()
+        self.scene().settings = settings
         if staged:
-            BoardDocument(staged).to_dict()
+            if self._editor is not None and text_targets == [self._editor] and not stroke_targets:
+                self._editor.set_format(**text_props)
+                self.scene().documentChanged.emit()
+                return
             changes = {obj.id: obj for obj in staged}
             after = [changes.get(obj.id, obj) for obj in before]
             if before != after:
                 self.undo_stack.push(DocumentCommand(self.scene(), before, after, "Оформление"))
+        if settings_changed:
+            self.scene().documentChanged.emit()
+            self._update_cursor_ring(previous_ring)
+
+    def _update_cursor(self, pixel=None):
+        shape = Qt.CursorShape.ArrowCursor if self.tool == "select" else Qt.CursorShape.CrossCursor
+        if self.tool == 'text':
+            shape = Qt.CursorShape.IBeamCursor
+        elif self.tool == 'eraser':
+            shape = tool_cursor('eraser')
+        elif self.tool in ("brush", "highlighter"):
+            shape = tool_cursor('pencil')
+        elif self.tool == "select" and pixel is not None:
+            item = self._hit(pixel)
+            if isinstance(item, (ImageItem, TextItem)):
+                corner = item.corner_at(self.mapToScene(pixel), 5 / self.zoom)
+                if corner in ('left', 'right'):
+                    shape = Qt.CursorShape.SizeHorCursor
+                elif corner:
+                    shape = (Qt.CursorShape.SizeFDiagCursor if corner in ('top_left', 'bottom_right')
+                             else Qt.CursorShape.SizeBDiagCursor)
+        self.viewport().setCursor(shape)
+
+    def _cursor_ring(self):
+        if self._pointer is None or self._pan is not None or self.tool not in ("brush", "highlighter"):
+            return QRectF()
+        diameter = self.scene().settings[self.tool]['width'] * self.zoom
+        rect = QRectF(0, 0, diameter, diameter)
+        rect.moveCenter(self._pointer)
+        return rect
+
+    def _update_cursor_ring(self, previous):
+        current = self._cursor_ring()
+        if previous != current:
+            dirty = QRegion()
+            for rect in (previous, current):
+                if not rect.isEmpty():
+                    # Include the outer pen and antialiasing around the ring.
+                    dirty += rect.adjusted(-3, -3, 3, 3).toAlignedRect()
+            self.viewport().update(dirty)
+
+    def _set_pointer(self, position):
+        previous = self._cursor_ring()
+        self._pointer = position
+        self._update_cursor_ring(previous)
+
+    def hide_tool_cursor(self):
+        self._set_pointer(None)
+
+    def leaveEvent(self, event):
+        self.hide_tool_cursor()
+        super().leaveEvent(event)
+
+    def copy_selected(self):
+        if self._editor is not None:
+            text = self._editor.textCursor().selectedText().replace('\u2029', '\n')
+            if text:
+                QApplication.clipboard().setText(text)
+            return
+        self.finish_interaction()
+        objects = [item_to_data(item) for item in reversed(self.scene().items())
+                   if item.parentItem() is None and item.isSelected()]
+        if not objects:
+            return
+        objects.sort(key=lambda obj: obj.z)
+        mime = QMimeData()
+        mime.setData(OBJECT_MIME, json.dumps(BoardDocument(objects).to_dict(), ensure_ascii=False).encode('utf-8'))
+        texts = [obj.payload['text'] for obj in objects if obj.kind == 'text']
+        if texts:
+            mime.setText('\n'.join(texts))
+        QApplication.clipboard().setMimeData(mime)
+
+    def paste_clipboard(self):
+        mime = QApplication.clipboard().mimeData()
+        if mime is None:
+            return
+        if self._editor is not None and not mime.hasImage():
+            cursor = self._editor.textCursor()
+            cursor.insertText(mime.text())
+            self._editor.setTextCursor(cursor)
+            return
+        self.finish_interaction()
+        center = self.mapToScene(self.viewport().rect().center())
+        try:
+            if mime.hasFormat(OBJECT_MIME):
+                raw = bytes(mime.data(OBJECT_MIME))
+                if len(raw) > MAX_FILE_SIZE:
+                    raise ValueError('Содержимое буфера слишком велико.')
+                source = BoardDocument.from_dict(json.loads(raw.decode('utf-8'))).objects
+                if not source:
+                    return
+                bounds = None
+                for obj in source:
+                    rect = make_item(obj).sceneBoundingRect()
+                    bounds = rect if bounds is None else bounds.united(rect)
+                delta = center - bounds.center()
+                # Preserve group geometry even at the document coordinate limits.
+                dx = max(-MAX_BOARD_NUMBER - min(o.x for o in source), min(MAX_BOARD_NUMBER - max(o.x for o in source), delta.x()))
+                dy = max(-MAX_BOARD_NUMBER - min(o.y for o in source), min(MAX_BOARD_NUMBER - max(o.y for o in source), delta.y()))
+                base_z = self.top_z()
+                step = min(1, (MAX_BOARD_NUMBER - base_z) / max(1, len(source)))
+                objects = [replace(obj, id=str(uuid4()), x=obj.x + dx, y=obj.y + dy, z=base_z + index * step)
+                           for index, obj in enumerate(source)]
+            elif mime.hasImage():
+                image = QApplication.clipboard().image()
+                if image.isNull():
+                    return
+                buffer = QBuffer()
+                buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+                if not image.save(buffer, 'PNG'):
+                    raise ValueError('Не удалось прочитать изображение из буфера.')
+                objects = [ObjectData('image', x=bounded(center.x() - image.width() / 2),
+                    y=bounded(center.y() - image.height() / 2), z=self.top_z(),
+                    payload=dict(data=bytes(buffer.data()), width=image.width(), height=image.height()))]
+            elif mime.hasText() and mime.text():
+                objects = [ObjectData('text', x=bounded(center.x()), y=bounded(center.y()), z=self.top_z(),
+                                     payload=dict(self.text_style, text=mime.text()))]
+            else:
+                return
+            data = BoardDocument(objects).to_dict()
+            if len(json.dumps(data).encode('utf-8')) > MAX_FILE_SIZE:
+                raise ValueError('Содержимое буфера слишком велико.')
+            self.set_tool('select')
+            self.scene().clearSelection()
+            self.undo_stack.push(DocumentCommand(self.scene(), [], objects, 'Вставка'))
+            for obj in objects:
+                self.scene().by_id[obj.id].setSelected(True)
+        except (ValueError, UnicodeError, RecursionError) as exc:
+            QMessageBox.warning(self, 'Не удалось вставить', str(exc))
 
     def add_image(self, path: Path):
         self.finish_interaction()
@@ -290,19 +600,42 @@ class BoardView(QGraphicsView):
         super().drawBackground(painter, rect)
         if not self.grid_visible:
             return
-        step = 20
-        while step * self.zoom < 10:
-            step *= 2
-        pen = QPen(QColor("#e5e8ed"))
-        pen.setCosmetic(True)
-        painter.setPen(pen)
-        for x in range(ceil(rect.left() / step) * step, floor(rect.right()) + 1, step):
-            painter.drawLine(QLineF(x, rect.top(), x, rect.bottom()))
-        for y in range(ceil(rect.top() / step) * step, floor(rect.bottom()) + 1, step):
-            painter.drawLine(QLineF(rect.left(), y, rect.right(), y))
+        painter.save()
+        # A cosmetic, aliased pen keeps even the faintest grid lines visible
+        # when their scene positions fall between screen pixels.
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        left, top, right, bottom = rect.getCoords()
+        layers = visible_grid_layers(self.zoom)
+        # Use solid shades on the white canvas and let darker lines cover
+        # lighter ones at crossings, avoiding per-pixel alpha blending.
+        for level in reversed(range(len(layers))):
+            step, contrast = layers[level]
+            shade = 255 - contrast
+            pen = QPen(QColor(shade, shade, shade))
+            pen.setCosmetic(True)
+            painter.setPen(pen)
+            xs = (i * step for i in range(ceil(left / step), floor(right / step) + 1)
+                  if level == 0 or i % GRID_SUBDIVISIONS)
+            ys = (i * step for i in range(ceil(top / step), floor(bottom / step) + 1)
+                  if level == 0 or i % GRID_SUBDIVISIONS)
+            lines = [QLineF(x, top, x, bottom) for x in xs]
+            lines.extend(QLineF(left, y, right, y) for y in ys)
+            if lines:
+                painter.drawLines(lines)
+        painter.restore()
 
     def drawForeground(self, painter, rect):
         super().drawForeground(painter, rect)
+        ring = self._cursor_ring()
+        if not ring.isEmpty():
+            painter.save()
+            painter.resetTransform()
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor('#ffffff'), 3))
+            painter.drawEllipse(ring)
+            painter.setPen(QPen(QColor('#333333'), 1))
+            painter.drawEllipse(ring)
+            painter.restore()
         if self.guides:
             pen = QPen(QColor("#b444cc"))
             pen.setCosmetic(True)

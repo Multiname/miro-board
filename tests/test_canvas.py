@@ -1,14 +1,107 @@
 import unittest
 from dataclasses import replace
 
-from PyQt6.QtCore import QEvent, QMimeData, QPointF, Qt
-from PyQt6.QtGui import QKeyEvent, QTextFormat, QUndoStack
-from PyQt6.QtWidgets import QApplication, QGraphicsScene, QGraphicsView
+from PyQt6.QtCore import QEvent, QMimeData, QObject, QPoint, QPointF, Qt
+from PyQt6.QtGui import QImage, QPainter, QKeyEvent, QMouseEvent, QRegion, QTextFormat, QUndoStack
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QGraphicsScene, QGraphicsView, QStyleOptionGraphicsItem
 
+from board_app.canvas import BoardView
 from board_app.history import DocumentCommand
 from board_app.items import item_to_data, make_item
 from board_app.model import BoardDocument
 from tests.test_model import board_data
+
+
+class CanvasGridTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_grid_fades_and_subdivides_in_rendered_viewport(self):
+        view = BoardView()
+        self.addCleanup(view.close)
+        view.resize(740, 240)
+        view.show()
+        self.app.processEvents()
+
+        def contrast(zoom, coordinates, y=8):
+            view.set_zoom(zoom)
+            view.centerOn(35, 0)
+            viewport = view.viewport()
+            ratio = viewport.devicePixelRatioF()
+            raster = QImage(viewport.size() * ratio, QImage.Format.Format_RGB32)
+            raster.setDevicePixelRatio(ratio)
+            viewport.render(raster)
+            background = raster.pixelColor(view.mapFromScene(QPointF(8, 8)) * ratio).red()
+            values = []
+            for x in coordinates:
+                point = view.mapFromScene(QPointF(x, y)) * ratio
+                values.append(background - min(raster.pixelColor(point.x() + dx, point.y()).red()
+                                               for dx in (-1, 0, 1)))
+            return values
+
+        major, hidden = contrast(.97, (0, 20))
+        self.assertGreater(major, 0)
+        self.assertEqual(hidden, 0)
+        self.assertGreater(contrast(.98, (20,))[0], 0)
+
+        major, minor, middle, negative = contrast(1, (0, 20, 40, -20))
+        self.assertGreaterEqual(major, 24)
+        self.assertGreater(major, minor)
+        self.assertGreaterEqual(minor, 6)
+        self.assertEqual(minor, middle)
+        self.assertEqual(minor, negative)
+        self.assertEqual(contrast(1, (20, 40), y=0), [major, major])
+        self.assertGreater(contrast(1.5, (20,))[0], minor)
+
+        major, minor, hidden = contrast(2.2, (0, 20, 5))
+        self.assertEqual(major, minor)
+        self.assertGreater(minor, 0)
+        self.assertEqual(hidden, 0)
+
+        major, minor, middle = contrast(4.3, (20, 25, 30))
+        self.assertGreater(major, minor)
+        self.assertGreater(minor, 0)
+        self.assertEqual(minor, middle)
+
+        view.grid_visible = False
+        self.assertEqual(contrast(4.3, (20, 25)), [0, 0])
+        view.grid_visible = True
+        self.assertGreater(contrast(4.3, (20,))[0], 0)
+
+    def test_panning_reuses_grid_background_only_at_integer_device_scale(self):
+        class MeasuredView(BoardView):
+            def __init__(self):
+                super().__init__()
+                self.background_widths = []
+
+            def drawBackground(self, painter, rect):
+                self.background_widths.append(rect.width() * self.zoom)
+                super().drawBackground(painter, rect)
+
+        view = MeasuredView()
+        self.addCleanup(view.close)
+        view.resize(740, 240)
+        view.show()
+        view.set_zoom(1.2)
+        self.app.processEvents()
+        target = view.viewport()
+        if not target.devicePixelRatioF().is_integer():
+            self.assertEqual(view.cacheMode(), view.CacheModeFlag.CacheNone)
+            return
+        start = target.rect().center()
+        middle = Qt.MouseButton.MiddleButton
+        QTest.mousePress(target, middle, pos=start)
+        self.app.processEvents()
+        view.background_widths.clear()
+        end = start + QPoint(12, 0)
+        QTest.mouseMove(target, end)
+        target.update()
+        self.app.processEvents()
+        QTest.mouseRelease(target, middle, pos=end)
+        self.assertTrue(view.background_widths)
+        self.assertLess(max(view.background_widths), target.width() / 4)
 
 
 class CanvasItemTest(unittest.TestCase):
@@ -123,8 +216,14 @@ class CanvasItemTest(unittest.TestCase):
         data = self.objects["stroke"]
         for mode, opacity in (("brush", 1.0), ("highlighter", 0.35)):
             with self.subTest(mode=mode):
-                item = make_item(replace(data, payload={**data.payload, "mode": mode}))
-                self.assertEqual(item.opacity(), opacity)
+                item = make_item(replace(data, payload={**data.payload, "mode": mode,
+                                                        "points": [[5, 10], [25, 10]]}))
+                image = QImage(32, 20, QImage.Format.Format_ARGB32_Premultiplied)
+                image.fill(Qt.GlobalColor.transparent)
+                painter = QPainter(image)
+                item.paint(painter, QStyleOptionGraphicsItem())
+                painter.end()
+                self.assertAlmostEqual(image.pixelColor(15, 10).alphaF(), opacity, delta=.01)
                 self.assertEqual(item.pen().capStyle(), Qt.PenCapStyle.RoundCap)
                 self.assertEqual(item.pen().joinStyle(), Qt.PenJoinStyle.RoundJoin)
 
@@ -271,6 +370,92 @@ class ViewInteractionTests(unittest.TestCase):
         self.view.undo_stack.undo()
         self.assertEqual(self.view.scene().document().objects, objects)
 
+    def test_drawing_cursor_repaints_locally_with_fractional_positions(self):
+        class PaintProbe(QObject):
+            def __init__(self):
+                super().__init__()
+                self.region = QRegion()
+
+            def eventFilter(self, watched, event):
+                if event.type() == QEvent.Type.Paint:
+                    self.region |= event.region()
+                return False
+
+        probe = PaintProbe()
+        self.target.installEventFilter(probe)
+        no_button = Qt.MouseButton.NoButton
+
+        def move(position, buttons=no_button):
+            event = QMouseEvent(QEvent.Type.MouseMove, position, self.target.mapToGlobal(position),
+                                no_button, buttons, Qt.KeyboardModifier.NoModifier)
+            QApplication.sendEvent(self.target, event)
+            self.app.processEvents()
+
+        for tool in ("brush", "highlighter"):
+            with self.subTest(tool=tool):
+                self.view.set_tool(tool)
+                start = QPointF(self.p) + QPointF(.25, .5)
+                move(start)
+                end = start + QPointF(80, 0)
+                probe.region = QRegion()
+                move(end)
+                self.assertFalse(probe.region.contains(self.target.rect().center()))
+                self.assertTrue(probe.region.contains(start.toPoint()))
+                self.assertTrue(probe.region.contains(end.toPoint()))
+                self.assertEqual(self.view._pointer, end)
+
+                self.qt.mousePress(self.target, self.left, pos=end.toPoint())
+                self.app.processEvents()
+                probe.region = QRegion()
+                move(end + QPointF(12.5, 0), self.left)
+                self.assertFalse(probe.region.contains(self.target.rect().center()))
+                self.assertTrue(probe.region.contains(end.toPoint()))
+                self.qt.mouseRelease(self.target, self.left, pos=end.toPoint() + QPoint(13, 0))
+                self.app.processEvents()
+
+                cursor = end.toPoint() + QPoint(13, 0)
+                probe.region = QRegion()
+                horizontal = self.view.horizontalScrollBar()
+                horizontal.setValue(horizontal.value() + 25)
+                self.app.processEvents()
+                self.assertTrue(probe.region.contains(cursor - QPoint(25, 0)))
+                self.assertTrue(probe.region.contains(cursor))
+
+                probe.region = QRegion()
+                self.view.hide_tool_cursor()
+                self.app.processEvents()
+                self.assertTrue(probe.region.contains(cursor))
+                self.assertFalse(probe.region.contains(self.target.rect().center()))
+
+    def test_pan_moves_image_with_fractional_pointer_steps(self):
+        image = next(o for o in BoardDocument.from_dict(board_data()).objects if o.kind == 'image')
+        item = self.view.scene().insert(image)
+        scene_pos = item.pos()
+        initial = self.view.viewportTransform().map(scene_pos)
+        start = QPointF(self.p) + QPointF(.2, .4)
+        middle, no_button = Qt.MouseButton.MiddleButton, Qt.MouseButton.NoButton
+
+        def send(kind, position, button, buttons):
+            global_position = self.target.mapToGlobal(position)
+            event = QMouseEvent(kind, position, global_position, button, buttons,
+                                Qt.KeyboardModifier.NoModifier)
+            QApplication.sendEvent(self.target, event)
+
+        send(QEvent.Type.MouseButtonPress, start, middle, middle)
+        for count in range(1, 6):
+            offset = QPointF(.8 * count, -.4 * count)
+            send(QEvent.Type.MouseMove, start + offset, no_button, middle)
+            mapped = self.view.viewportTransform().map(scene_pos) - initial
+            self.assertAlmostEqual(mapped.x(), offset.x())
+            self.assertAlmostEqual(mapped.y(), offset.y())
+            self.assertEqual(item.pos(), scene_pos)
+
+        offset = QPointF(4.8, -2.4)
+        send(QEvent.Type.MouseButtonRelease, start + offset, middle, no_button)
+        mapped = self.view.viewportTransform().map(scene_pos) - initial
+        self.assertAlmostEqual(mapped.x(), offset.x())
+        self.assertAlmostEqual(mapped.y(), offset.y())
+
     def test_selection_move_marquee_and_escape(self):
         from PyQt6.QtCore import QPoint
         self.view.set_tool("brush")
@@ -345,6 +530,8 @@ class ViewInteractionTests(unittest.TestCase):
         image = scene.selectedItems()[0]
         corner = self.view.mapFromScene(image.sceneBoundingRect().bottomRight())
         initial = scene.document()
+        # This test checks raw resize geometry; snapping has dedicated gesture tests.
+        self.view.grid_snap = self.view.object_snap = False
         self.drag(corner, corner + QPoint(40, 30))
         self.assertEqual(scene.document().objects[-1].payload["width"], 80)
         self.view.undo()

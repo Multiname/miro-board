@@ -13,6 +13,7 @@ PNG = base64.b64decode(PNG_BASE64)
 def board_data():
     return {
         "version": 1,
+        "title": "Новая доска",
         "objects": [
             {"id": str(uuid4()), "kind": "text", "x": 1.25, "y": -2, "z": 0,
              "payload": {"text": "Привет\nмир", "color": "#223344", "font_size": 18,
@@ -28,6 +29,19 @@ def board_data():
 
 
 class BoardDocumentTest(unittest.TestCase):
+    def test_legacy_palette_is_ignored(self):
+        raw = {**board_data(), 'settings': {'colors': ['#123abc']}}
+        document = BoardDocument.from_dict(raw)
+        self.assertNotIn('colors', document.settings)
+        self.assertNotIn('settings', document.to_dict())
+
+    def test_title_roundtrip_and_validation(self):
+        document = BoardDocument(title='План проекта')
+        self.assertEqual(BoardDocument.from_dict(document.to_dict()), document)
+        for title in ('', '   ', 42, 'a' * 101, 'line\nbreak'):
+            with self.subTest(title=title), self.assertRaises(ValueError):
+                BoardDocument.from_dict(dict(version=1, objects=[], title=title))
+
     def test_roundtrip_all_objects(self):
         raw = board_data()
         payloads = [copy.deepcopy(obj["payload"]) for obj in raw["objects"]]

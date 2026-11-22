@@ -1,9 +1,11 @@
 """Board document projection and stable stacking of equal-layer objects."""
+from copy import deepcopy
+
 from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import QGraphicsScene
 
 from board_app.items import item_to_data, make_item
-from board_app.model import BoardDocument, MAX_BOARD_NUMBER
+from board_app.model import BoardDocument, MAX_BOARD_NUMBER, default_settings
 
 
 class BoardScene(QGraphicsScene):
@@ -14,17 +16,22 @@ class BoardScene(QGraphicsScene):
         super().__init__(parent)
         self.by_id = {}
         self._order = {}
+        self.settings = default_settings()
+        self.title = 'Новая доска'
         limit = MAX_BOARD_NUMBER
         self.setSceneRect(-2 * limit, -2 * limit, 4 * limit, 4 * limit)
 
     def document(self):
-        return BoardDocument([item_to_data(self.by_id[key]) for key in self._order if key in self.by_id])
+        return BoardDocument([item_to_data(self.by_id[key]) for key in self._order if key in self.by_id],
+                             deepcopy(self.settings), self.title)
 
     def set_document(self, document):
         self.documentResetting.emit()
         self.clear()
         self.by_id.clear()
         self._order.clear()
+        self.settings = deepcopy(document.settings)
+        self.title = document.title
         self.replace_objects(document.objects, [])
 
     def insert(self, obj):

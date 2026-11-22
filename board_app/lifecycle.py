@@ -1,11 +1,12 @@
 """File commands and crash recovery for the board window."""
 from pathlib import Path
+from dataclasses import replace
 
 from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QFileDialog, QMessageBox
 
 from . import storage
-from .model import BoardDocument
+from .model import BoardDocument, INVALID_TITLE_CHARACTER, MAX_TITLE_LENGTH
 
 
 BUTTON = QMessageBox.StandardButton
@@ -15,7 +16,23 @@ MAX_RETRY_MS = 30_000
 BOARD_FILTER = "Доски (*.board);;Все файлы (*)"
 
 
+def _document_title(document, source):
+    if document.title is not None:
+        return document.title
+    name = INVALID_TITLE_CHARACTER.sub(' ', source.stem) if source else ''
+    return name[:MAX_TITLE_LENGTH].strip() or "Новая доска"
+
+
+def _same_content(document, saved, source):
+    return (saved is not None and _document_title(document, source) == _document_title(saved, source)
+            and document.objects == saved.objects)
+
+
 class DocumentLifecycle:
+    def _finish_document_edit(self):
+        self.title_editor.finish_edit()
+        self.view.finish_interaction()
+
     def _init_lifecycle(self):
         self.session_path = self.data_dir / "session.json"
         self.dirty = False
@@ -36,6 +53,13 @@ class DocumentLifecycle:
             document, source, dirty = storage.load_session(self.session_path)
             if source:
                 self._check_path(source)
+            if dirty:
+                # Older sessions may have marked tool settings as board edits.
+                try:
+                    saved = storage.load_document(source) if source else BoardDocument()
+                except (ValueError, OSError):
+                    saved = None
+                dirty = not _same_content(document, saved, source)
             self._install(document, source, dirty)
         except FileNotFoundError:
             pass
@@ -45,19 +69,25 @@ class DocumentLifecycle:
             self.statusBar().showMessage(self._recovery_error)
 
     def _check_path(self, path):
-        if path.resolve() in (self.session_path.resolve(), self.presets_path.resolve(), self.lock_path.resolve()):
-            raise ValueError("Выберите файл вне служебных файлов сессии и пресетов.")
+        internal_paths = (self.session_path, self.lock_path, self.colors_path)
+        if path.resolve() in {internal.resolve() for internal in internal_paths}:
+            raise ValueError("Выберите файл вне служебных файлов приложения.")
 
     def _set_title(self):
-        name = self.current_path.name if self.current_path else "Новая доска"
-        self.setWindowTitle(f"{name}{' *' if self.dirty else ''} — Local Board")
+        name = self.view.scene().title or "Новая доска"
+        suffix = self.current_path.name if self.current_path is not None else 'Local Board'
+        self.setWindowTitle(f"{name}{' *' if self.dirty else ''} — {suffix}")
+        self.title_editor.set_title(name)
+        self._position_panels()
 
     def _document_changed(self):
-        self.dirty = self.view.scene().document() != self._saved_document
+        self.dirty = not _same_content(self.view.scene().document(), self._saved_document, self.current_path)
         self._set_title()
         self._session_timer.start(AUTOSAVE_MS)
 
     def _install(self, document, source, dirty):
+        if document.title is None:
+            document = replace(document, title=_document_title(document, source))
         self.view.scene().set_document(document)
         self._session_timer.stop()
         self.current_path = source
@@ -68,7 +98,11 @@ class DocumentLifecycle:
         self._center_on_show = not self.isVisible()
 
     def _center_document(self):
-        self.view.centerOn(self.view.scene().itemsBoundingRect().center())
+        scene = self.view.scene()
+        if not scene.by_id:
+            self.view.centerOn(0, 0)
+            return
+        self.view.centerOn(scene.itemsBoundingRect().center())
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -101,7 +135,7 @@ class DocumentLifecycle:
         return True
 
     def flush_session(self):
-        self.view.finish_interaction()
+        self._finish_document_edit()
         self._session_timer.stop()
         return self._write_session(self.view.scene().document(), self.current_path, self.dirty)
 
@@ -132,11 +166,11 @@ class DocumentLifecycle:
         return True
 
     def new_document(self):
-        self.view.finish_interaction()
+        self._finish_document_edit()
         return self._can_replace() and self._replace(BoardDocument(), None)
 
     def open_document(self, path=None):
-        self.view.finish_interaction()
+        self._finish_document_edit()
         if path is None:
             path, _ = QFileDialog.getOpenFileName(self, "Открыть доску", "", BOARD_FILTER)
         if not path:
@@ -156,13 +190,13 @@ class DocumentLifecycle:
         return self._replace(document, path)
 
     def save_as_document(self):
-        self.view.finish_interaction()
+        self._finish_document_edit()
         path, _ = QFileDialog.getSaveFileName(self, "Сохранить доску как",
                                               str(self.current_path or "Доска.board"), BOARD_FILTER)
         return bool(path) and self.save_document(Path(path))
 
     def save_document(self, path=None):
-        self.view.finish_interaction()
+        self._finish_document_edit()
         if path is None:
             if self.current_path is None:
                 return self.save_as_document()
@@ -186,7 +220,7 @@ class DocumentLifecycle:
         if not self.session_lock.isLocked():
             event.accept()
             return
-        self.view.finish_interaction()
+        self._finish_document_edit()
         if self._session_blocked and not self.dirty:
             self._session_timer.stop()
             self.session_lock.unlock()

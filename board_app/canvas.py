@@ -6,7 +6,7 @@ from math import ceil, floor
 from pathlib import Path
 
 from PyQt6.QtCore import QBuffer, QIODevice, QMimeData, QPointF, QRectF, QEvent, QLineF, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QImageReader, QKeySequence, QPainter, QPen, QRegion, QUndoStack
+from PyQt6.QtGui import QBrush, QColor, QPixmap, QTransform, QImageReader, QKeySequence, QPainter, QPen, QRegion, QUndoStack
 from PyQt6.QtWidgets import QApplication, QGraphicsView, QMessageBox
 
 from board_app.gestures import Gesture, bounded
@@ -35,10 +35,13 @@ class BoardView(QGraphicsView):
         self.setScene(scene if scene is not None else BoardScene(self))
         self.undo_stack = QUndoStack(self)
         self.scene().documentResetting.connect(self._reset)
+        self._grid_tile_key = None
+        self._rounded_grid_drawn = False
         self.tool = "select"
         self._grid_visible = self.grid_snap = self.object_snap = True
         self.guides = []
         self._gesture = self._editor = self._pan = None
+        self._batching_scroll = False
         self._pan_remainder = QPointF()
         self._pointer = None
         self.setMouseTracking(True)
@@ -68,6 +71,7 @@ class BoardView(QGraphicsView):
     def grid_visible(self, visible):
         if visible != self._grid_visible:
             self._grid_visible = visible
+            self._update_grid_cache_mode()
             self.resetCachedContent()
             self.viewport().update()
 
@@ -247,24 +251,46 @@ class BoardView(QGraphicsView):
         self._pan = position
         if delta.isNull():
             return
-        # Scrollbars handle whole logical pixels. Keep the fraction in the
-        # view transform so the entire scene follows physical pixels at high DPI.
+        # Whole-pixel mouse input can scroll the existing viewport directly.
+        # Fractional input needs a transform anyway. Batch the scrollbar
+        # transfers so most such events only move the camera once.
+        horizontal, vertical = self.horizontalScrollBar(), self.verticalScrollBar()
+        whole = delta.toPoint()
+        if QPointF(whole) == delta:
+            x, y = horizontal.value(), vertical.value()
+            # Qt calls scrollContentsBy synchronously for each changed bar.
+            diagonal = bool(whole.x() and whole.y())
+            self._batching_scroll = diagonal
+            try:
+                horizontal.setValue(x - whole.x())
+                vertical.setValue(y - whole.y())
+            finally:
+                self._batching_scroll = False
+            if diagonal:
+                dx, dy = x - horizontal.value(), y - vertical.value()
+                if dx or dy:
+                    self.scrollContentsBy(dx, dy)
+            return
         accumulated = self._pan_remainder + delta
-        whole = accumulated.toPoint()
+        block = 64
+        whole = (accumulated / block).toPoint() * block
         remainder = accumulated - QPointF(whole)
         adjustment = remainder - self._pan_remainder
         self._pan_remainder = remainder
-        horizontal, vertical = self.horizontalScrollBar(), self.verticalScrollBar()
-        horizontal.setValue(horizontal.value() - whole.x())
-        vertical.setValue(vertical.value() - whole.y())
-        if not adjustment.isNull():
-            self.translate(adjustment.x() / self.zoom, adjustment.y() / self.zoom)
+        if whole.x():
+            horizontal.setValue(horizontal.value() - whole.x())
+        if whole.y():
+            vertical.setValue(vertical.value() - whole.y())
+        self.translate(adjustment.x() / self.zoom, adjustment.y() / self.zoom)
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.MiddleButton:
             if self._pan is not None:
                 self._pan_to(event.position())
             self._pan = None
+            if self._rounded_grid_drawn:
+                self._rounded_grid_drawn = False
+                self.viewport().update()
             self.panningChanged.emit(False)
             self._set_pointer(event.position())
             self._update_cursor(event.position().toPoint())
@@ -296,6 +322,7 @@ class BoardView(QGraphicsView):
         self.scale(ratio, ratio)
         after = self.mapToScene(pixel)
         self.translate(after.x() - before.x(), after.y() - before.y())
+        self._update_grid_cache_mode()
         self.zoomChanged.emit(self.zoom)
         self.viewport().update()
         event.accept()
@@ -307,16 +334,26 @@ class BoardView(QGraphicsView):
         center = self.mapToScene(self.viewport().rect()).boundingRect().center()
         self.scale(target / self.zoom, target / self.zoom)
         self.centerOn(center)
+        self._update_grid_cache_mode()
         self.zoomChanged.emit(self.zoom)
         self.viewport().update()
 
+    @staticmethod
+    def _can_tile_grid(layers, scale):
+        pitch = layers[-1][0] * scale
+        return pitch > 0 and pitch.is_integer() and layers[0][0] * scale <= 512
+
+    def _update_grid_cache_mode(self):
+        ratio = self.viewport().devicePixelRatioF()
+        layers = visible_grid_layers(self.zoom)
+        cache_lines = (self.grid_visible and ratio.is_integer()
+                       and not self._can_tile_grid(layers, self.zoom * ratio))
+        mode = self.CacheModeFlag.CacheBackground if cache_lines else self.CacheModeFlag.CacheNone
+        self.setCacheMode(mode)
+
     def event(self, event):
         if event.type() in (QEvent.Type.Show, QEvent.Type.DevicePixelRatioChange):
-            # Qt scrolls its background pixmap in whole device pixels. At a
-            # fractional DPR, repeated small scrolls can shift it away from the scene.
-            mode = (self.CacheModeFlag.CacheBackground if self.viewport().devicePixelRatioF().is_integer()
-                    else self.CacheModeFlag.CacheNone)
-            self.setCacheMode(mode)
+            self._update_grid_cache_mode()
             if event.type() == QEvent.Type.DevicePixelRatioChange:
                 self.resetCachedContent()
         if event.type() == QEvent.Type.ShortcutOverride and getattr(self, "_editor", None) is not None:
@@ -328,6 +365,8 @@ class BoardView(QGraphicsView):
         return super().event(event)
 
     def scrollContentsBy(self, dx, dy):
+        if self._batching_scroll:
+            return
         # QGraphicsView scrolls viewport children along with the scene. Restore
         # viewport overlays synchronously, before the next paint.
         super().scrollContentsBy(dx, dy)
@@ -596,7 +635,47 @@ class BoardView(QGraphicsView):
         after = [replace(o, z=index * step) for index, o in enumerate(desired)]
         self.undo_stack.push(DocumentCommand(self.scene(), before, after, "Порядок слоёв"))
 
+    def _tile_brush(self, layers, scale):
+        key = layers, scale
+        if self._grid_tile_key != key:
+            size = round(layers[0][0] * scale)
+            tile = QPixmap(size, size)
+            tile.fill(Qt.GlobalColor.white)
+            pattern = QPainter(tile)
+            for step, contrast in reversed(layers):
+                shade = 255 - contrast
+                pattern.setPen(QColor(shade, shade, shade))
+                for n in range(0, size, round(step * scale)):
+                    pattern.drawLine(n, 0, n, size - 1)
+                    pattern.drawLine(0, n, size - 1, n)
+            pattern.end()
+            self._grid_brush = QBrush(tile)
+            self._grid_brush.setTransform(QTransform.fromScale(1 / scale, 1 / scale))
+            self._grid_tile_key = key
+        return self._grid_brush
+
     def drawBackground(self, painter, rect):
+        layers = visible_grid_layers(self.zoom)
+        transform = painter.deviceTransform()
+        scale = transform.m11()
+        if (self.grid_visible and self._can_tile_grid(layers, scale)
+                and transform.type().value <= QTransform.TransformationType.TxScale.value
+                and scale == transform.m22()
+                and (self._pan is not None
+                     or (transform.dx().is_integer() and transform.dy().is_integer()))):
+            # The texture starts at scene (0, 0), including in partial repaints.
+            brush = self._tile_brush(layers, scale)
+            dx, dy = transform.dx(), transform.dy()
+            if not (dx.is_integer() and dy.is_integer()):
+                self._rounded_grid_drawn = True
+                painter.save()
+                painter.setBrushOrigin(QPointF((floor(dx + .5) - dx) / scale,
+                                               (floor(dy + .5) - dy) / scale))
+                painter.fillRect(rect, brush)
+                painter.restore()
+            else:
+                painter.fillRect(rect, brush)
+            return
         super().drawBackground(painter, rect)
         if not self.grid_visible:
             return
@@ -605,7 +684,6 @@ class BoardView(QGraphicsView):
         # when their scene positions fall between screen pixels.
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         left, top, right, bottom = rect.getCoords()
-        layers = visible_grid_layers(self.zoom)
         # Use solid shades on the white canvas and let darker lines cover
         # lighter ones at crossings, avoiding per-pixel alpha blending.
         for level in reversed(range(len(layers))):

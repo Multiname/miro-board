@@ -3,7 +3,7 @@
 from math import ulp
 
 from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
-from PyQt6.QtGui import QBrush, QColor, QKeySequence, QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QTextOption
+from PyQt6.QtGui import QBrush, QColor, QKeySequence, QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QPixmapCache, QTextOption
 from PyQt6.QtWidgets import (
     QApplication,
     QGraphicsItem,
@@ -313,6 +313,8 @@ class ImageItem(QGraphicsItem):
         self._data = payload["data"]
         self._pixmap = QPixmap()
         self._pixmap.loadFromData(self._data)
+        self._last_paint_key = None
+        self._cache_attempted = False
         self._handles = {}
         half_size = self.HANDLE_SIZE / 2
         pen = QPen(QColor("#2553c7"))
@@ -335,7 +337,26 @@ class ImageItem(QGraphicsItem):
 
     def paint(self, painter, option, widget=None):
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        painter.drawPixmap(self._rect, self._pixmap, QRectF(self._pixmap.rect()))
+        pixmap = self._pixmap
+        transform = painter.deviceTransform()
+        width = round(self._rect.width() * transform.m11())
+        height = round(self._rect.height() * transform.m22())
+        if (0 < width < pixmap.width() and 0 < height < pixmap.height()
+                and width * height <= 2_000_000):
+            key = f"board-image:{pixmap.cacheKey()}:{width}x{height}"
+            cached = QPixmapCache.find(key)
+            if key != self._last_paint_key:
+                self._cache_attempted = False
+            elif cached is None and not self._cache_attempted:
+                # If Qt evicts this size, avoid rebuilding it on every frame.
+                self._cache_attempted = True
+                cached = pixmap.scaled(width, height, Qt.AspectRatioMode.IgnoreAspectRatio,
+                                       Qt.TransformationMode.SmoothTransformation)
+                QPixmapCache.insert(key, cached)
+            self._last_paint_key = key
+            if cached is not None:
+                pixmap = cached
+        painter.drawPixmap(self._rect, pixmap, QRectF(pixmap.rect()))
         if self.isSelected():
             pen = QPen(QColor("#2553c7"))
             pen.setCosmetic(True)

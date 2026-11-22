@@ -1,7 +1,7 @@
 import unittest
 from dataclasses import replace
 
-from PyQt6.QtCore import QEvent, QMimeData, QObject, QPoint, QPointF, Qt
+from PyQt6.QtCore import QEvent, QMimeData, QObject, QPoint, QPointF, QRectF, Qt
 from PyQt6.QtGui import QImage, QPainter, QKeyEvent, QMouseEvent, QRegion, QTextFormat, QUndoStack
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QGraphicsScene, QGraphicsView, QStyleOptionGraphicsItem
@@ -70,7 +70,60 @@ class CanvasGridTest(unittest.TestCase):
         view.grid_visible = True
         self.assertGreater(contrast(4.3, (20,))[0], 0)
 
-    def test_panning_reuses_grid_background_only_at_integer_device_scale(self):
+    def test_grid_tile_matches_line_raster_after_diagonal_pan(self):
+        class LineView(BoardView):
+            def _can_tile_grid(self, layers, scale):
+                return False
+
+        tiled, reference = BoardView(), LineView()
+        self.addCleanup(tiled.close)
+        self.addCleanup(reference.close)
+
+        def render(view, scale, dx, dy):
+            image = QImage(250, 180, QImage.Format.Format_RGB32)
+            image.fill(Qt.GlobalColor.white)
+            painter = QPainter(image)
+            painter.translate(dx, dy)
+            painter.scale(scale, scale)
+            view.drawBackground(painter, QRectF(-500, -500, 1000, 1000))
+            painter.end()
+            return image
+
+        for scale in (1., 1.25, 1.5, 2.):
+            for dx, dy in ((0, 0), (3, -3), (-41, 41), (2.5, -.5)):
+                with self.subTest(scale=scale, dx=dx, dy=dy):
+                    self.assertEqual(render(tiled, scale, dx, dy), render(reference, scale, dx, dy))
+
+    def test_grid_rounding_during_middle_drag_and_exact_paint_after_release(self):
+        view = BoardView()
+        self.addCleanup(view.close)
+        view.show()
+        target = view.viewport()
+        start = target.rect().center()
+
+        def render(offset):
+            image = QImage(100, 100, QImage.Format.Format_RGB32)
+            image.fill(Qt.GlobalColor.white)
+            painter = QPainter(image)
+            painter.translate(offset, -offset)
+            painter.scale(1.25, 1.25)
+            view.drawBackground(painter, QRectF(-100, -100, 300, 300))
+            painter.end()
+            return image
+
+        exact = render(.75)
+        QTest.mousePress(target, Qt.MouseButton.MiddleButton, pos=start)
+        for offset, x, y in ((.5, 1, 0), (1.5, 2, -1), (2.75, 3, -3),
+                             (1.5, 2, -1), (.5, 1, 0), (-.75, -1, 1)):
+            image = render(offset)
+            self.assertEqual(image.pixelColor(25 + x, 8).red(), 249)
+            self.assertEqual(image.pixelColor(8, 25 + y).red(), 249)
+        self.assertTrue(view._rounded_grid_drawn)
+        QTest.mouseRelease(target, Qt.MouseButton.MiddleButton, pos=start)
+        self.assertFalse(view._rounded_grid_drawn)
+        self.assertEqual(render(.75), exact)
+
+    def test_nonintegral_grid_pitch_reuses_background_only_at_integer_device_scale(self):
         class MeasuredView(BoardView):
             def __init__(self):
                 super().__init__()
@@ -84,7 +137,7 @@ class CanvasGridTest(unittest.TestCase):
         self.addCleanup(view.close)
         view.resize(740, 240)
         view.show()
-        view.set_zoom(1.2)
+        view.set_zoom(1.217)
         self.app.processEvents()
         target = view.viewport()
         if not target.devicePixelRatioF().is_integer():
@@ -426,6 +479,19 @@ class ViewInteractionTests(unittest.TestCase):
                 self.app.processEvents()
                 self.assertTrue(probe.region.contains(cursor))
                 self.assertFalse(probe.region.contains(self.target.rect().center()))
+
+    def test_diagonal_pan_scrolls_once_and_respects_axis_limits(self):
+        horizontal = self.view.horizontalScrollBar()
+        horizontal.setValue(horizontal.minimum() + 2)
+        origin = self.view.viewportTransform().map(QPointF())
+        updates = []
+        self.view.viewportMoved.connect(lambda: updates.append(
+            self.view.viewportTransform().map(QPointF()) - origin))
+        self.view._pan = QPointF()
+        self.view._pan_to(QPointF(5, 7))
+        self.assertEqual(updates, [QPointF(2, 7)])
+        self.view._pan_to(QPointF(3, 4))
+        self.assertEqual(updates, [QPointF(2, 7), QPointF(0, 4)])
 
     def test_pan_moves_image_with_fractional_pointer_steps(self):
         image = next(o for o in BoardDocument.from_dict(board_data()).objects if o.kind == 'image')

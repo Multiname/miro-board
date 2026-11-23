@@ -2,7 +2,7 @@ import unittest
 from dataclasses import replace
 
 from PyQt6.QtCore import QEvent, QMimeData, QObject, QPoint, QPointF, QRectF, Qt
-from PyQt6.QtGui import QImage, QPainter, QKeyEvent, QMouseEvent, QRegion, QTextFormat, QUndoStack
+from PyQt6.QtGui import QImage, QPainter, QKeyEvent, QMouseEvent, QRegion, QTextFormat, QUndoStack, QWheelEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QGraphicsScene, QGraphicsView, QStyleOptionGraphicsItem
 
@@ -502,18 +502,85 @@ class ViewInteractionTests(unittest.TestCase):
                 self.assertTrue(probe.region.contains(cursor))
                 self.assertFalse(probe.region.contains(self.target.rect().center()))
 
-    def test_diagonal_pan_scrolls_once_and_respects_axis_limits(self):
-        horizontal = self.view.horizontalScrollBar()
-        horizontal.setValue(horizontal.minimum() + 2)
+    def test_diagonal_pan_scrolls_once(self):
         origin = self.view.viewportTransform().map(QPointF())
         updates = []
         self.view.viewportMoved.connect(lambda: updates.append(
             self.view.viewportTransform().map(QPointF()) - origin))
         self.view._pan = QPointF()
         self.view._pan_to(QPointF(5, 7))
-        self.assertEqual(updates, [QPointF(2, 7)])
+        self.assertEqual(updates, [QPointF(5, 7)])
         self.view._pan_to(QPointF(3, 4))
-        self.assertEqual(updates, [QPointF(2, 7), QPointF(0, 4)])
+        self.assertEqual(updates, [QPointF(5, 7), QPointF(3, 4)])
+
+    def test_empty_canvas_keeps_the_same_scene_limits_across_zooms(self):
+        def pan_to_corner(zoom, direction):
+            self.view.set_zoom(zoom)
+            self.view._pan = QPointF()
+            self.view._pan_to(QPointF(direction * 100000, -direction * 100000))
+            transform = self.view.viewportTransform()
+            return (transform.map(QPointF()),
+                    transform.inverted()[0].map(QRectF(self.target.rect()).center()))
+
+        viewport = QRectF(self.target.rect())
+        for direction in (-1, 1):
+            with self.subTest(direction=direction):
+                origin, minimum_center = pan_to_corner(.1, direction)
+                self.assertTrue(viewport.contains(origin))
+                origin, closer_center = pan_to_corner(1, direction)
+                self.assertFalse(viewport.contains(origin))
+                self.assertAlmostEqual(closer_center.x(), minimum_center.x(), places=5)
+                self.assertAlmostEqual(closer_center.y(), minimum_center.y(), places=5)
+                self.view.set_zoom(.1)
+                self.assertTrue(viewport.contains(self.view.viewportTransform().map(QPointF())))
+
+        self.view.resize(300, 180)
+        self.assertTrue(QRectF(self.target.rect()).contains(
+            self.view.viewportTransform().map(QPointF())))
+
+    def test_pan_keeps_content_bounds_in_view_and_reverses_at_the_edge(self):
+        scene = self.view.scene()
+        image = next(o for o in BoardDocument.from_dict(board_data()).objects if o.kind == 'image')
+        first = scene.insert(image)
+        second = scene.insert(replace(image, id="second-image", x=image.x + 1600))
+        first.setSelected(True)
+        second.setSelected(True)
+        bounds = first.sceneBoundingRect().united(second.sceneBoundingRect())
+        self.view.centerOn(bounds.center())
+        self.view._pan = QPointF()
+
+        def visible_bounds():
+            mapped = self.view.viewportTransform().mapRect(bounds)
+            return mapped.intersected(QRectF(self.target.rect()))
+
+        self.assertFalse(visible_bounds().isEmpty())
+        for item in scene.by_id.values():
+            mapped = self.view.viewportTransform().mapRect(item.sceneBoundingRect())
+            self.assertFalse(mapped.intersects(QRectF(self.target.rect())))
+
+        for end in (QPointF(10000.25, -10000.5), QPointF(-10000.5, 10000.25)):
+            self.view._pan_to(end)
+            visible = visible_bounds()
+            self.assertGreater(visible.width(), 0)
+            self.assertGreater(visible.height(), 0)
+        self.view._pan_to(end + QPointF(4, -4))
+        self.assertGreater(visible_bounds().width(), visible.width())
+        self.assertGreater(visible_bounds().height(), visible.height())
+
+        pixel = QPointF(self.target.rect().center())
+        wheel = QWheelEvent(pixel, self.target.mapToGlobal(pixel), QPoint(), QPoint(0, 120),
+                            Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                            Qt.ScrollPhase.NoScrollPhase, False)
+        QApplication.sendEvent(self.target, wheel)
+        self.assertFalse(visible_bounds().isEmpty())
+        self.view.set_zoom(8)
+        self.assertFalse(visible_bounds().isEmpty())
+        self.view.resize(300, 180)
+        self.assertFalse(visible_bounds().isEmpty())
+
+        scene.replace_objects([], ["second-image"])
+        bounds = first.sceneBoundingRect()
+        self.assertFalse(visible_bounds().isEmpty())
 
     def test_pan_moves_image_with_fractional_pointer_steps(self):
         image = next(o for o in BoardDocument.from_dict(board_data()).objects if o.kind == 'image')

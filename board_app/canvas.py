@@ -23,6 +23,7 @@ from board_app.icons import tool_cursor
 
 
 OBJECT_MIME = "application/x-local-board-objects+json"
+MIN_ZOOM = .1
 
 
 @lru_cache(maxsize=64)
@@ -46,6 +47,8 @@ def pan_grid_period(pitch):
 @lru_cache(maxsize=64)
 def grid_zoom(nominal, dpr):
     """Choose the closest exact repeat within the same displayed percentage."""
+    if nominal == MIN_ZOOM:
+        return nominal
     layers = visible_grid_layers(nominal)
     unit = layers[0][0] * dpr
     pitch = nominal * unit
@@ -53,7 +56,7 @@ def grid_zoom(nominal, dpr):
     if abs(count * pitch - size) <= 8 * ulp(count * pitch):
         return nominal
     label = f'{nominal:.0%}'
-    low, high = max(.1, nominal - .01), min(8., nominal + .01)
+    low, high = max(MIN_ZOOM, nominal - .01), min(8., nominal + .01)
     best, distance = nominal, float('inf')
     for cells in range(1, floor(512 / (unit * low)) + 1):
         factor = cells * unit
@@ -102,6 +105,7 @@ class BoardView(QGraphicsView):
         self.setResizeAnchor(self.ViewportAnchor.AnchorViewCenter)
         self.setBackgroundBrush(QColor("#ffffff"))
         self.centerOn(0, 0)
+        self.scene().documentChanged.connect(self._constrain_camera)
 
     @property
     def text_style(self):
@@ -303,7 +307,7 @@ class BoardView(QGraphicsView):
         event.accept()
 
     def _pan_to(self, position):
-        delta = position - self._pan
+        delta = self._limit_camera_delta(position - self._pan)
         self._pan = position
         if delta.isNull():
             return
@@ -312,6 +316,45 @@ class BoardView(QGraphicsView):
             self._update_grid_cache_mode()
             if not self.viewport().devicePixelRatioF().is_integer():
                 self.viewport().update()
+        self._move_camera(delta)
+
+    def _limit_camera_delta(self, delta):
+        scene = self.scene()
+        viewport = self.viewport()
+        transform = self.viewportTransform()
+        if not scene.by_id:
+            # Fix the travel range in scene units using the viewport at minimum zoom.
+            half_width = viewport.width() / 2
+            half_height = viewport.height() / 2
+            zoom_ratio = self.zoom / MIN_ZOOM
+            limit_x = max(0., half_width - 1) * zoom_ratio
+            limit_y = max(0., half_height - 1) * zoom_ratio
+            offset = transform.map(QPointF()) - QPointF(half_width, half_height)
+            return QPointF(
+                min(limit_x - offset.x(), max(-limit_x - offset.x(), delta.x())),
+                min(limit_y - offset.y(), max(-limit_y - offset.y(), delta.y())),
+            )
+        content = QRectF()
+        for item in scene.by_id.values():
+            content = content.united(item.sceneBoundingRect())
+        bounds = transform.mapRect(content)
+        # Keep a strip on each axis, even when an object projects to less
+        # than one logical pixel at the current zoom.
+        overlap_x = min(1., bounds.width() / 2)
+        overlap_y = min(1., bounds.height() / 2)
+        return QPointF(
+            min(viewport.width() - overlap_x - bounds.left(),
+                max(overlap_x - bounds.right(), delta.x())),
+            min(viewport.height() - overlap_y - bounds.top(),
+                max(overlap_y - bounds.bottom(), delta.y())),
+        )
+
+    def _constrain_camera(self):
+        delta = self._limit_camera_delta(QPointF())
+        if not delta.isNull():
+            self._move_camera(delta)
+
+    def _move_camera(self, delta):
         # Whole-pixel mouse input can scroll the existing viewport directly.
         # Fractional input needs a transform anyway. Batch the scrollbar
         # transfers so most such events only move the camera once.
@@ -386,13 +429,14 @@ class BoardView(QGraphicsView):
         self.scale(ratio, ratio)
         after = self.mapToScene(pixel)
         self.translate(after.x() - before.x(), after.y() - before.y())
+        self._constrain_camera()
         self._update_grid_cache_mode()
         self.zoomChanged.emit(self.zoom)
         self.viewport().update()
         event.accept()
 
     def _zoom_target(self, target):
-        self.nominal_zoom = min(8, max(.1, target))
+        self.nominal_zoom = min(8, max(MIN_ZOOM, target))
         return grid_zoom(self.nominal_zoom, self.viewport().devicePixelRatioF())
 
     def set_zoom(self, target):
@@ -402,6 +446,7 @@ class BoardView(QGraphicsView):
         center = self.mapToScene(self.viewport().rect()).boundingRect().center()
         self.scale(target / self.zoom, target / self.zoom)
         self.centerOn(center)
+        self._constrain_camera()
         self._update_grid_cache_mode()
         self.zoomChanged.emit(self.zoom)
         self.viewport().update()
@@ -456,6 +501,7 @@ class BoardView(QGraphicsView):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._constrain_camera()
         if self._frame_monitor is not None:
             self._position_frame_monitor()
 
@@ -529,7 +575,9 @@ class BoardView(QGraphicsView):
         elif event.matches(QKeySequence.StandardKey.Redo):
             self.redo()
         else:
-            return super().keyPressEvent(event)
+            super().keyPressEvent(event)
+            self._constrain_camera()
+            return
         event.accept()
 
     def _update_gesture_modifiers(self, event, pressed):

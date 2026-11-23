@@ -632,6 +632,40 @@ class ViewInteractionTests(unittest.TestCase):
         self.qt.keyClick(self.view, Qt.Key.Key_Escape)
         self.assertFalse(self.view.scene().selectedItems())
 
+    def test_ctrl_a_selects_all_objects_including_offscreen_objects(self):
+        self.view.set_tool("brush")
+        self.click(self.p)
+        self.click(self.q)
+        scene = self.view.scene()
+        items = list(scene.by_id.values())
+        items[1].setX(10000)
+        before = scene.document()
+        history = self.view.undo_stack.count()
+
+        for key in (Qt.Key.Key_A, ord("Ф")):
+            with self.subTest(key=key):
+                scene.clearSelection()
+                items[0].setSelected(True)
+                event = QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.ControlModifier,
+                                  0x1e, 0x41, 0)
+                QApplication.sendEvent(self.view, event)
+                self.assertCountEqual(scene.selectedItems(), items)
+
+        self.assertEqual(self.view.tool, "select")
+        self.assertEqual(scene.document(), before)
+        self.assertEqual(self.view.undo_stack.count(), history)
+
+    def test_ctrl_a_selects_text_while_editing(self):
+        self.view.set_tool("brush")
+        self.click(self.q)
+        self.view.set_tool("text")
+        self.click(self.p)
+        self.qt.keyClicks(self.view, "abc")
+        self.qt.keyClick(self.view, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+
+        self.assertEqual(self.view._editor.textCursor().selectedText(), "abc")
+        self.assertEqual(self.view.scene().selectedItems(), [self.view._editor])
+
     def test_text_local_keys_then_tool_commit(self):
         self.view.set_tool("text")
         self.click(self.p)

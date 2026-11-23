@@ -8,6 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from PyQt6.QtCore import QBuffer, QIODevice, QMimeData, QPointF, QRectF, QEvent, QLineF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QSignalBlocker
 from PyQt6.QtGui import QBrush, QColor, QPixmap, QTransform, QImageReader, QKeySequence, QPainter, QPen, QRegion, QUndoStack
 from PyQt6.QtWidgets import QApplication, QGraphicsView, QMessageBox
 
@@ -544,7 +545,7 @@ class BoardView(QGraphicsView):
     def keyPressEvent(self, event):
         physical = {0x2f: Qt.Key.Key_V, 0x14: Qt.Key.Key_T, 0x30: Qt.Key.Key_B,
                     0x23: Qt.Key.Key_H, 0x12: Qt.Key.Key_E, 0x17: Qt.Key.Key_I,
-                    0x20: Qt.Key.Key_D}
+                    0x20: Qt.Key.Key_D, 0x1e: Qt.Key.Key_A}
         key = physical.get(event.nativeScanCode(), event.key())
         if self._update_gesture_modifiers(event, True):
             return
@@ -553,6 +554,16 @@ class BoardView(QGraphicsView):
             self.scene().clearSelection()
         elif self._editor is not None:
             return super().keyPressEvent(event)
+        elif key == Qt.Key.Key_A and event.modifiers() == Qt.KeyboardModifier.ControlModifier:
+            if not event.isAutoRepeat():
+                self.set_tool("select")
+                scene = self.scene()
+                unselected = [item for item in scene.by_id.values() if not item.isSelected()]
+                if unselected:
+                    with QSignalBlocker(scene):
+                        for item in unselected:
+                            item.setSelected(True)
+                    scene.selectionChanged.emit()
         elif event.modifiers() == Qt.KeyboardModifier.NoModifier and key == Qt.Key.Key_D:
             if not event.isAutoRepeat():
                 self._toggle_frame_monitor()

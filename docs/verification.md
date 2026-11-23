@@ -5,6 +5,7 @@
 - [Актуальная проверка](#current-verification)
 - История проверок
   - 23.11.2026
+    - [Границы камеры пустого холста](#empty-camera-bounds-20261123)
     - [Ограничение камеры границами объектов](#content-camera-bounds-20261123)
     - [Подбор фактического зума и текстуры при панорамировании](#grid-pan-zoom-20261123)
     - [Многоклеточная сетка и остановка с зажатой СКМ](#grid-pan-stop-20261123)
@@ -58,6 +59,15 @@
 **Проверка документации от 22 ноября 2026 года.** Команда `git -c core.safecrlf=false diff --check` завершилась без ошибок. Скрипт на Node.js сопоставил 23 ссылки оглавления с якорями, подтвердил сохранение прежних якорей и правил интерфейса, а также текста записей о прогонах. Проверка выполнена по исходному Markdown. Отрисовку Markdown и приложение не проверяли.
 
 <a id="current-verification"></a>
+## Выделение всех объектов по Ctrl+A — 23 ноября 2026 года
+
+В PowerShell при `QT_QPA_PLATFORM=offscreen` команда `.\.venv\Scripts\python.exe -m unittest discover -s tests -q` выполнила 188 тестов. Прошли 187, один пропущен.
+
+При `QT_QPA_PLATFORM=windows` и `QT_SCALE_FACTOR=1.25` команда `.\.venv\Scripts\python.exe -m unittest tests.test_canvas.ViewInteractionTests.test_ctrl_a_selects_all_objects_including_offscreen_objects tests.test_canvas.ViewInteractionTests.test_ctrl_a_selects_text_while_editing -q` прошла оба теста. Проверены выделение объекта за пределами видимой области, включение инструмента выделения, сохранение документа и истории, а также выделение текста при вводе. Русская раскладка проверена синтетическим событием с символом «Ф» и скан-кодом A.
+
+До изменения тест выделения объектов воспроизвёл отсутствие команды. Ручная проверка не проводилась.
+
+<a id="empty-camera-bounds-20261123"></a>
 ## Границы камеры пустого холста — 23 ноября 2026 года
 
 При `QT_QPA_PLATFORM=offscreen` команда `.\.venv\Scripts\python.exe -m unittest discover -s tests -q` выполнила 186 тестов. Прошли 185, один пропущен.

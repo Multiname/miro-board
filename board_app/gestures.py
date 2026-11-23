@@ -88,7 +88,7 @@ class Gesture:
             pair = [bounded(delta.x()), bounded(delta.y())]
             if pair != self.points[-1]:
                 self.points.append(pair)
-                self.item.set_points(self.points)
+                self.item.set_points(self.points, drawing=True)
         elif self.mode == "eraser":
             self.erase(point)
         elif self.mode == "resize":
@@ -164,6 +164,8 @@ class Gesture:
             self.band.hide()
             self.band.deleteLater()
         self.view.set_guides([])
+        if self.mode in ("brush", "highlighter"):
+            self.item.finish_drawing()
         labels = {"move": "Перемещение", "resize": "Размер объекта", "eraser": "Ластик",
                   "brush": "Штрих", "highlighter": "Хайлайтер"}
         if self.mode in labels:

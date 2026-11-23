@@ -6,7 +6,7 @@ from PyQt6.QtGui import QImage, QPainter, QKeyEvent, QMouseEvent, QRegion, QText
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QGraphicsScene, QGraphicsView, QStyleOptionGraphicsItem
 
-from board_app.canvas import BoardView
+from board_app.canvas import BoardView, pan_grid_period
 from board_app.history import DocumentCommand
 from board_app.items import item_to_data, make_item
 from board_app.model import BoardDocument
@@ -123,8 +123,46 @@ class CanvasGridTest(unittest.TestCase):
         self.assertFalse(view._rounded_grid_drawn)
         self.assertEqual(render(.75), exact)
 
+    def test_tile_survives_zoom_round_trip(self):
+        view = BoardView()
+        self.addCleanup(view.close)
+        view.set_zoom(1.44)
+        view.set_zoom(1.)
+        layers = ((80, 24), (20, 6))
+        self.assertTrue(view._can_tile_grid(layers, view.zoom))
+        self.assertTrue(view._can_tile_grid(layers, 1.0000000000000002))
+        self.assertFalse(view._can_tile_grid(layers, .999))
+        self.assertFalse(view._can_tile_grid(layers, .799))
+
+    def test_pan_period_and_stationary_frame_with_middle_button_held(self):
+        self.assertEqual(pan_grid_period(80 / 1.2, 2560), (3, 200))
+        count, size = pan_grid_period(97.36, 2560)
+        self.assertLessEqual(abs(size / (count * 97.36) - 1) * 1280, 1)
+        self.assertIsNone(pan_grid_period(200.25, 8000))
+        view = BoardView()
+        self.addCleanup(view.close)
+        view.show()
+        view.set_zoom(1 / 1.2)
+        target = view.viewport()
+        center = target.rect().center()
+        QTest.mousePress(target, Qt.MouseButton.MiddleButton, pos=center)
+        QTest.mouseMove(target, center + QPoint(10, 10))
+        self.app.processEvents()
+        self.assertEqual(view._grid_tile_key[-2:], pan_grid_period(80 * view.zoom * target.devicePixelRatioF(),
+                                                                  max(target.width(), target.height()) * target.devicePixelRatioF()))
+        QTest.qWait(100)
+        self.assertTrue(view._grid_stationary)
+        self.assertFalse(view._rounded_grid_drawn)
+        self.assertFalse(view._grid_frame_timer.isActive())
+        QTest.mouseMove(target, center)
+        self.assertFalse(view._grid_stationary)
+        QTest.mouseRelease(target, Qt.MouseButton.MiddleButton, pos=center)
+
     def test_nonintegral_grid_pitch_reuses_background_only_at_integer_device_scale(self):
         class MeasuredView(BoardView):
+            def _pan_grid_period(self, layers, scale):
+                return None  # Exercise the line fallback.
+
             def __init__(self):
                 super().__init__()
                 self.background_widths = []

@@ -1,9 +1,10 @@
 """Graphics items for the objects stored in a board document."""
 
-from math import ulp
+from math import floor, ulp
+from time import monotonic
 
 from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
-from PyQt6.QtGui import QBrush, QColor, QKeySequence, QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QPixmapCache, QTextOption
+from PyQt6.QtGui import QBrush, QColor, QKeySequence, QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QPixmapCache, QTextOption, QTransform
 from PyQt6.QtWidgets import (
     QApplication,
     QGraphicsItem,
@@ -243,6 +244,9 @@ class TextItem(ResizeHandles, QGraphicsTextItem):
 
 
 class StrokeItem(QGraphicsPathItem):
+    MIN_RASTER_POINTS = 100
+    MAX_RASTER_PIXELS = 262_144
+
     def __init__(self, payload: dict):
         super().__init__()
         self._style = {key: payload[key] for key in ("color", "width", "mode")}
@@ -252,9 +256,15 @@ class StrokeItem(QGraphicsPathItem):
         self._stroke_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         self._stroke_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         self._dot_brush = QBrush(color)
+        self._pixmap_key = None
         self.set_points(payload["points"])
 
-    def set_points(self, points) -> None:
+    def set_points(self, points, *, drawing=False) -> None:
+        if self._pixmap_key is not None:
+            QPixmapCache.remove(self._pixmap_key)
+        self._pixmap_key = self._raster_signature = self._last_paint_signature = None
+        self._raster_retry_at = 0.0
+        self._drawing = drawing
         self._points = [list(point) for point in points]
         path = QPainterPath()
         first = self._points[0]
@@ -271,6 +281,9 @@ class StrokeItem(QGraphicsPathItem):
             self.setBrush(QBrush())
         self.setPath(path)
 
+    def finish_drawing(self):
+        self._drawing = False
+
     def payload(self) -> dict:
         return {**self._style, "points": [point.copy() for point in self._points]}
 
@@ -279,7 +292,7 @@ class StrokeItem(QGraphicsPathItem):
             return self.path()
         return QPainterPathStroker(self.pen()).createStroke(self.path())
 
-    def paint(self, painter, option, widget=None):
+    def _paint_vector(self, painter, option, widget):
         # Qt's default path selection outline is inset by half the pen width.
         stroke_option = QStyleOptionGraphicsItem(option)
         stroke_option.state &= ~QStyle.StateFlag.State_Selected
@@ -288,13 +301,95 @@ class StrokeItem(QGraphicsPathItem):
             painter.setOpacity(painter.opacity() * .35)
         super().paint(painter, stroke_option, widget)
         painter.restore()
-        if self.isSelected():
+
+    def _paint_raster(self, painter, option, widget):
+        if (self._drawing or len(self._points) < self.MIN_RASTER_POINTS
+                or widget is None or painter.opacity() != 1):
+            return False
+        transform = painter.deviceTransform()
+        if transform.type().value > QTransform.TransformationType.TxScale.value:
+            return False
+
+        # Integer physical translations can reuse the raster. Keep the
+        # fractional origin so moving by a fraction of a pixel stays exact.
+        x, y = floor(transform.dx()), floor(transform.dy())
+        scale_x, scale_y = transform.m11(), transform.m22()
+        phase_x, phase_y = round(transform.dx() - x, 8), round(transform.dy() - y, 8)
+        hints = painter.renderHints()
+        signature = (scale_x, scale_y, phase_x, phase_y, hints)
+        raster_transform = QTransform(scale_x, 0, 0, scale_y, phase_x, phase_y)
+        rect = raster_transform.mapRect(self.boundingRect()).toAlignedRect().adjusted(-2, -2, 2, 2)
+        if rect.width() * rect.height() > self.MAX_RASTER_PIXELS:
+            return False
+
+        pixmap = None
+        if signature == self._raster_signature:
+            pixmap = QPixmapCache.find(self._pixmap_key)
+        repeated = signature == self._last_paint_signature
+        self._last_paint_signature = signature
+        if pixmap is None:
+            # During continuous zoom or fractional movement the transform
+            # can change every paint. Cache only when it repeats.
+            if not repeated:
+                return False
+            now = monotonic()
+            if signature == self._raster_signature and now < self._raster_retry_at:
+                return False
+            pixmap = QPixmap(rect.size())
+            pixmap.fill(Qt.GlobalColor.transparent)
+            raster_painter = QPainter(pixmap)
+            raster_painter.setRenderHints(hints)
+            raster_painter.setWorldTransform(
+                raster_transform * QTransform.fromTranslate(-rect.x(), -rect.y()))
+            self._paint_vector(raster_painter, option, None)
+            raster_painter.end()
+            if self._pixmap_key is not None:
+                QPixmapCache.remove(self._pixmap_key)
+            self._pixmap_key = QPixmapCache.insert(pixmap)
+            self._raster_signature = signature
+            # Qt shares this cache with images. Back off if our entry is
+            # immediately evicted under pressure.
+            self._raster_retry_at = now + 1
+
+        painter.save()
+        painter.resetTransform()
+        physical_to_logical, _ = painter.deviceTransform().inverted()
+        target = physical_to_logical.mapRect(QRectF(rect.translated(x, y)))
+        painter.drawPixmap(target, pixmap, QRectF(pixmap.rect()))
+        painter.restore()
+        return True
+
+    def paint(self, painter, option, widget=None):
+        raster_drawn = self._paint_raster(painter, option, widget)
+        if not raster_drawn:
+            self._paint_vector(painter, option, widget)
+        show_cache_bounds = (raster_drawn and widget.property('showStrokeCacheBounds')
+                             and self._pixmap_key.isValid())
+        selected = self.isSelected()
+        if selected or show_cache_bounds:
             painter.save()
-            pen = QPen(QColor('#2553c7'))
-            pen.setCosmetic(True)
-            painter.setPen(pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRect(self.boundingRect())
+            bounds = self.boundingRect()
+            if selected:
+                pen = QPen(QColor('#2553c7'))
+                pen.setCosmetic(True)
+                painter.setPen(pen)
+                painter.drawRect(bounds)
+            if show_cache_bounds:
+                if selected:
+                    # Inset the red frame by two physical pixels to leave the
+                    # blue selection frame visible at the object's bounds.
+                    transform = painter.deviceTransform()
+                    scale_x, scale_y = abs(transform.m11()), abs(transform.m22())
+                    if scale_x and scale_y:
+                        dx = min(2 / scale_x, bounds.width() / 4)
+                        dy = min(2 / scale_y, bounds.height() / 4)
+                        bounds.adjust(dx, dy, -dx, -dy)
+                pen = QPen(Qt.GlobalColor.red)
+                pen.setCosmetic(True)
+                painter.setPen(pen)
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+                painter.drawRect(bounds)
             painter.restore()
 
 

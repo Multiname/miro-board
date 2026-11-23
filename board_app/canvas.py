@@ -1,14 +1,17 @@
 """Graphics view, editing sessions and board actions."""
 from dataclasses import replace
 import json
+from time import perf_counter_ns
 from uuid import uuid4
-from math import ceil, floor
+from math import ceil, floor, ulp
+from functools import lru_cache
 from pathlib import Path
 
-from PyQt6.QtCore import QBuffer, QIODevice, QMimeData, QPointF, QRectF, QEvent, QLineF, Qt, pyqtSignal
+from PyQt6.QtCore import QBuffer, QIODevice, QMimeData, QPointF, QRectF, QEvent, QLineF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QPixmap, QTransform, QImageReader, QKeySequence, QPainter, QPen, QRegion, QUndoStack
 from PyQt6.QtWidgets import QApplication, QGraphicsView, QMessageBox
 
+from board_app.frame_monitor import FrameMonitor
 from board_app.gestures import Gesture, bounded
 from board_app.history import DocumentCommand
 from board_app.items import ImageItem, StrokeItem, TextItem, item_to_data, make_item
@@ -20,6 +23,25 @@ from board_app.icons import tool_cursor
 
 
 OBJECT_MIME = "application/x-local-board-objects+json"
+
+
+@lru_cache(maxsize=64)
+def pan_grid_period(pitch, span):
+    """Prefer an exact repeat, otherwise limit pitch error across the viewport."""
+    best = None
+    best_error = float("inf")
+    for count in range(1, floor(512.5 / pitch) + 1):
+        period = count * pitch
+        size = round(period)
+        if not 1 <= size <= 512:
+            continue
+        error = abs(size - period)
+        if error <= 8 * ulp(period):
+            return count, size
+        drift = error / period * span / 2
+        if drift <= 1 and drift < best_error:
+            best, best_error = (count, size), drift
+    return best
 
 
 class BoardView(QGraphicsView):
@@ -37,6 +59,12 @@ class BoardView(QGraphicsView):
         self.scene().documentResetting.connect(self._reset)
         self._grid_tile_key = None
         self._rounded_grid_drawn = False
+        self._grid_stationary = False
+        self._grid_frame_transform = None
+        self._grid_frame_timer = QTimer(self)
+        self._grid_frame_timer.setSingleShot(True)
+        self._grid_frame_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._grid_frame_timer.timeout.connect(lambda: self.viewport().update(0, 0, 1, 1))
         self.tool = "select"
         self._grid_visible = self.grid_snap = self.object_snap = True
         self.guides = []
@@ -44,6 +72,7 @@ class BoardView(QGraphicsView):
         self._batching_scroll = False
         self._pan_remainder = QPointF()
         self._pointer = None
+        self._frame_monitor = None
         self.setMouseTracking(True)
         self.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing)
         self.setTransformationAnchor(self.ViewportAnchor.NoAnchor)
@@ -178,6 +207,10 @@ class BoardView(QGraphicsView):
         if event.button() == Qt.MouseButton.MiddleButton:
             self.hide_tool_cursor()
             self._pan = event.position()
+            self._grid_stationary = False
+            self._update_grid_cache_mode()
+            if not self.viewport().devicePixelRatioF().is_integer():
+                self.viewport().update()
             self.panningChanged.emit(True)
             self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
@@ -251,6 +284,11 @@ class BoardView(QGraphicsView):
         self._pan = position
         if delta.isNull():
             return
+        if self._grid_stationary:
+            self._grid_stationary = False
+            self._update_grid_cache_mode()
+            if not self.viewport().devicePixelRatioF().is_integer():
+                self.viewport().update()
         # Whole-pixel mouse input can scroll the existing viewport directly.
         # Fractional input needs a transform anyway. Batch the scrollbar
         # transfers so most such events only move the camera once.
@@ -288,6 +326,9 @@ class BoardView(QGraphicsView):
             if self._pan is not None:
                 self._pan_to(event.position())
             self._pan = None
+            self._grid_frame_timer.stop()
+            self._grid_frame_transform = None
+            self._update_grid_cache_mode()
             if self._rounded_grid_drawn:
                 self._rounded_grid_drawn = False
                 self.viewport().update()
@@ -341,13 +382,17 @@ class BoardView(QGraphicsView):
     @staticmethod
     def _can_tile_grid(layers, scale):
         pitch = layers[-1][0] * scale
-        return pitch > 0 and pitch.is_integer() and layers[0][0] * scale <= 512
+        nearest = round(pitch)
+        return (nearest > 0 and abs(pitch - nearest) <= 8 * ulp(pitch)
+                and round(layers[0][0] * scale) <= 512)
 
     def _update_grid_cache_mode(self):
         ratio = self.viewport().devicePixelRatioF()
         layers = visible_grid_layers(self.zoom)
         cache_lines = (self.grid_visible and ratio.is_integer()
                        and not self._can_tile_grid(layers, self.zoom * ratio))
+        if cache_lines and self._pan is not None and not self._grid_stationary:
+            cache_lines = self._pan_grid_period(layers, self.zoom * ratio) is None
         mode = self.CacheModeFlag.CacheBackground if cache_lines else self.CacheModeFlag.CacheNone
         self.setCacheMode(mode)
 
@@ -376,9 +421,56 @@ class BoardView(QGraphicsView):
                 self._update_cursor_ring(ring.translated(dx, dy))
         self.viewportMoved.emit()
 
+    def _position_frame_monitor(self):
+        panel = self._frame_monitor
+        viewport = self.viewport().geometry()
+        panel.move(viewport.x() + viewport.width() - panel.width() - 10, viewport.y() + 10)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._frame_monitor is not None:
+            self._position_frame_monitor()
+
+    def paintEvent(self, event):
+        if self._pan is not None:
+            camera = self.viewportTransform()
+            if self._rounded_grid_drawn and camera == self._grid_frame_transform:
+                self._grid_stationary = True
+                self._rounded_grid_drawn = False
+                self._grid_frame_timer.stop()
+                self._update_grid_cache_mode()
+                self.viewport().update()
+            self._grid_frame_transform = camera
+        panel = self._frame_monitor
+        if panel is None or not panel.isVisible():
+            return super().paintEvent(event)
+
+        started = perf_counter_ns()
+        super().paintEvent(event)
+        prep_ms = (perf_counter_ns() - started) / 1_000_000
+        panel.record_frame(started, prep_ms)
+
+    def _toggle_frame_monitor(self):
+        if self._frame_monitor is None:
+            self._frame_monitor = FrameMonitor(self)
+        panel = self._frame_monitor
+        panel.samples.clear()
+        enabled = panel.isHidden()
+        if not enabled:
+            panel.refresh.stop()
+            panel.hide()
+        else:
+            self._position_frame_monitor()
+            panel.show()
+            panel.raise_()
+            panel.refresh.start()
+        self.viewport().setProperty('showStrokeCacheBounds', enabled)
+        self.viewport().update()
+
     def keyPressEvent(self, event):
         physical = {0x2f: Qt.Key.Key_V, 0x14: Qt.Key.Key_T, 0x30: Qt.Key.Key_B,
-                    0x23: Qt.Key.Key_H, 0x12: Qt.Key.Key_E, 0x17: Qt.Key.Key_I}
+                    0x23: Qt.Key.Key_H, 0x12: Qt.Key.Key_E, 0x17: Qt.Key.Key_I,
+                    0x20: Qt.Key.Key_D}
         key = physical.get(event.nativeScanCode(), event.key())
         if self._update_gesture_modifiers(event, True):
             return
@@ -387,6 +479,9 @@ class BoardView(QGraphicsView):
             self.scene().clearSelection()
         elif self._editor is not None:
             return super().keyPressEvent(event)
+        elif event.modifiers() == Qt.KeyboardModifier.NoModifier and key == Qt.Key.Key_D:
+            if not event.isAutoRepeat():
+                self._toggle_frame_monitor()
         elif event.modifiers() == Qt.KeyboardModifier.NoModifier and key in (
                 Qt.Key.Key_V, Qt.Key.Key_T, Qt.Key.Key_B, Qt.Key.Key_H, Qt.Key.Key_E, Qt.Key.Key_I):
             tool = {Qt.Key.Key_V: 'select', Qt.Key.Key_T: 'text', Qt.Key.Key_B: 'brush',
@@ -635,22 +730,30 @@ class BoardView(QGraphicsView):
         after = [replace(o, z=index * step) for index, o in enumerate(desired)]
         self.undo_stack.push(DocumentCommand(self.scene(), before, after, "Порядок слоёв"))
 
-    def _tile_brush(self, layers, scale):
-        key = layers, scale
+    def _pan_grid_period(self, layers, scale):
+        viewport = self.viewport()
+        span = max(viewport.width(), viewport.height()) * viewport.devicePixelRatioF()
+        return pan_grid_period(layers[0][0] * scale, span)
+
+    def _tile_brush(self, layers, scale, count, size):
+        key = layers, scale, count, size
         if self._grid_tile_key != key:
-            size = round(layers[0][0] * scale)
             tile = QPixmap(size, size)
             tile.fill(Qt.GlobalColor.white)
             pattern = QPainter(tile)
             for step, contrast in reversed(layers):
                 shade = 255 - contrast
                 pattern.setPen(QColor(shade, shade, shade))
-                for n in range(0, size, round(step * scale)):
+                lines = count * round(layers[0][0] / step)
+                for index in range(lines):
+                    n = floor(index * size / lines + .5)
                     pattern.drawLine(n, 0, n, size - 1)
                     pattern.drawLine(0, n, size - 1, n)
             pattern.end()
             self._grid_brush = QBrush(tile)
-            self._grid_brush.setTransform(QTransform.fromScale(1 / scale, 1 / scale))
+            # Preserve the scene period even far from the origin.
+            units_per_pixel = count * layers[0][0] / size
+            self._grid_brush.setTransform(QTransform.fromScale(units_per_pixel, units_per_pixel))
             self._grid_tile_key = key
         return self._grid_brush
 
@@ -658,14 +761,23 @@ class BoardView(QGraphicsView):
         layers = visible_grid_layers(self.zoom)
         transform = painter.deviceTransform()
         scale = transform.m11()
-        if (self.grid_visible and self._can_tile_grid(layers, scale)
-                and transform.type().value <= QTransform.TransformationType.TxScale.value
-                and scale == transform.m22()
-                and (self._pan is not None
-                     or (transform.dx().is_integer() and transform.dy().is_integer()))):
-            # The texture starts at scene (0, 0), including in partial repaints.
-            brush = self._tile_brush(layers, scale)
-            dx, dy = transform.dx(), transform.dy()
+        moving = self._pan is not None and not self._grid_stationary
+        period = None
+        integral = self._can_tile_grid(layers, scale)
+        if (self.grid_visible and scale > 0 and scale == transform.m22()
+                and transform.type().value <= QTransform.TransformationType.TxScale.value):
+            if integral:
+                period = (1, round(layers[0][0] * scale))
+            elif moving:
+                period = self._pan_grid_period(layers, scale)
+        dx, dy = transform.dx(), transform.dy()
+        if period and (moving or (dx.is_integer() and dy.is_integer())):
+            brush = self._tile_brush(layers, scale, *period)
+            if moving and (not integral or not (dx.is_integer() and dy.is_integer())):
+                self._rounded_grid_drawn = True
+                if not self._grid_frame_timer.isActive():
+                    hz = self.screen().refreshRate() or 60
+                    self._grid_frame_timer.start(max(1, round(1000 / hz)))
             if not (dx.is_integer() and dy.is_integer()):
                 self._rounded_grid_drawn = True
                 painter.save()

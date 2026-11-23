@@ -26,10 +26,10 @@ OBJECT_MIME = "application/x-local-board-objects+json"
 
 
 @lru_cache(maxsize=64)
-def pan_grid_period(pitch, span):
-    """Prefer an exact repeat, otherwise limit pitch error across the viewport."""
-    best = None
-    best_error = float("inf")
+def pan_grid_period(pitch):
+    """Choose the most accurate bounded raster for whole major cells."""
+    best = (1, min(512, max(1, round(pitch))))
+    best_error = abs(best[1] - pitch)
     for count in range(1, floor(512.5 / pitch) + 1):
         period = count * pitch
         size = round(period)
@@ -38,9 +38,31 @@ def pan_grid_period(pitch, span):
         error = abs(size - period)
         if error <= 8 * ulp(period):
             return count, size
-        drift = error / period * span / 2
-        if drift <= 1 and drift < best_error:
-            best, best_error = (count, size), drift
+        if error / count < best_error:
+            best, best_error = (count, size), error / count
+    return best
+
+
+@lru_cache(maxsize=64)
+def grid_zoom(nominal, dpr):
+    """Choose the closest exact repeat within the same displayed percentage."""
+    layers = visible_grid_layers(nominal)
+    unit = layers[0][0] * dpr
+    pitch = nominal * unit
+    count, size = pan_grid_period(pitch)
+    if abs(count * pitch - size) <= 8 * ulp(count * pitch):
+        return nominal
+    label = f'{nominal:.0%}'
+    low, high = max(.1, nominal - .01), min(8., nominal + .01)
+    best, distance = nominal, float('inf')
+    for cells in range(1, floor(512 / (unit * low)) + 1):
+        factor = cells * unit
+        for pixels in range(max(1, ceil(low * factor)), min(512, floor(high * factor)) + 1):
+            candidate = pixels / factor
+            delta = abs(candidate - nominal)
+            if (delta < distance and f'{candidate:.0%}' == label
+                    and visible_grid_layers(candidate) == layers):
+                best, distance = candidate, delta
     return best
 
 
@@ -57,6 +79,7 @@ class BoardView(QGraphicsView):
         self.setScene(scene if scene is not None else BoardScene(self))
         self.undo_stack = QUndoStack(self)
         self.scene().documentResetting.connect(self._reset)
+        self.nominal_zoom = 1.0
         self._grid_tile_key = None
         self._rounded_grid_drawn = False
         self._grid_stationary = False
@@ -358,7 +381,7 @@ class BoardView(QGraphicsView):
         pixel = event.position().toPoint()
         before = self.mapToScene(pixel)
         steps = max(-32, min(32, event.angleDelta().y() / 120))
-        target = min(8, max(.1, self.zoom * 1.2 ** steps))
+        target = self._zoom_target(self.nominal_zoom * 1.2 ** steps)
         ratio = target / self.zoom
         self.scale(ratio, ratio)
         after = self.mapToScene(pixel)
@@ -368,8 +391,12 @@ class BoardView(QGraphicsView):
         self.viewport().update()
         event.accept()
 
+    def _zoom_target(self, target):
+        self.nominal_zoom = min(8, max(.1, target))
+        return grid_zoom(self.nominal_zoom, self.viewport().devicePixelRatioF())
+
     def set_zoom(self, target):
-        target = min(8, max(.1, target))
+        target = self._zoom_target(target)
         # Use the geometric viewport centre; QRect.center() rounds toward
         # the top-left and introduces cumulative drift between zoom stops.
         center = self.mapToScene(self.viewport().rect()).boundingRect().center()
@@ -391,8 +418,8 @@ class BoardView(QGraphicsView):
         layers = visible_grid_layers(self.zoom)
         cache_lines = (self.grid_visible and ratio.is_integer()
                        and not self._can_tile_grid(layers, self.zoom * ratio))
-        if cache_lines and self._pan is not None and not self._grid_stationary:
-            cache_lines = self._pan_grid_period(layers, self.zoom * ratio) is None
+        if self._pan is not None and not self._grid_stationary:
+            cache_lines = False
         mode = self.CacheModeFlag.CacheBackground if cache_lines else self.CacheModeFlag.CacheNone
         self.setCacheMode(mode)
 
@@ -400,6 +427,7 @@ class BoardView(QGraphicsView):
         if event.type() in (QEvent.Type.Show, QEvent.Type.DevicePixelRatioChange):
             self._update_grid_cache_mode()
             if event.type() == QEvent.Type.DevicePixelRatioChange:
+                self.set_zoom(self.nominal_zoom)
                 self.resetCachedContent()
         if event.type() == QEvent.Type.ShortcutOverride and getattr(self, "_editor", None) is not None:
             if (event.matches(QKeySequence.StandardKey.Undo) or event.matches(QKeySequence.StandardKey.Redo)
@@ -731,9 +759,7 @@ class BoardView(QGraphicsView):
         self.undo_stack.push(DocumentCommand(self.scene(), before, after, "Порядок слоёв"))
 
     def _pan_grid_period(self, layers, scale):
-        viewport = self.viewport()
-        span = max(viewport.width(), viewport.height()) * viewport.devicePixelRatioF()
-        return pan_grid_period(layers[0][0] * scale, span)
+        return pan_grid_period(layers[0][0] * scale)
 
     def _tile_brush(self, layers, scale, count, size):
         key = layers, scale, count, size

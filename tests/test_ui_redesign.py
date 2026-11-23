@@ -145,11 +145,13 @@ class RedesignTests(unittest.TestCase):
             self.view.set_zoom(first / 100)
             center = self.view.mapToScene(self.view.viewport().rect()).boundingRect().center()
             self.window.step_zoom(1)
-            self.assertAlmostEqual(self.view.zoom, second / 100)
+            self.assertEqual(self.view.nominal_zoom, second / 100)
+            self.assertEqual(f"{self.view.zoom:.0%}", f"{second}%")
             after = self.view.mapToScene(self.view.viewport().rect()).boundingRect().center()
             self.assertLessEqual((after - center).manhattanLength(), 2 / self.view.zoom + 1e-8)
             self.window.step_zoom(-1)
-            self.assertAlmostEqual(self.view.zoom, first / 100)
+            self.assertEqual(self.view.nominal_zoom, first / 100)
+            self.assertEqual(f"{self.view.zoom:.0%}", f"{first}%")
 
     def test_title_cancel_blank_and_focus_commit(self):
         self.window.show()

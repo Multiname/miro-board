@@ -6,7 +6,7 @@ from PyQt6.QtGui import QImage, QPainter, QKeyEvent, QMouseEvent, QRegion, QText
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QGraphicsScene, QGraphicsView, QStyleOptionGraphicsItem
 
-from board_app.canvas import BoardView, pan_grid_period
+from board_app.canvas import BoardView, grid_zoom, pan_grid_period
 from board_app.history import DocumentCommand
 from board_app.items import item_to_data, make_item
 from board_app.model import BoardDocument
@@ -135,10 +135,12 @@ class CanvasGridTest(unittest.TestCase):
         self.assertFalse(view._can_tile_grid(layers, .799))
 
     def test_pan_period_and_stationary_frame_with_middle_button_held(self):
-        self.assertEqual(pan_grid_period(80 / 1.2, 2560), (3, 200))
-        count, size = pan_grid_period(97.36, 2560)
+        self.assertEqual(pan_grid_period(80 / 1.2), (3, 200))
+        count, size = pan_grid_period(97.36)
         self.assertLessEqual(abs(size / (count * 97.36) - 1) * 1280, 1)
-        self.assertIsNone(pan_grid_period(200.25, 8000))
+        self.assertEqual(pan_grid_period(200.25), (1, 200))
+        self.assertEqual(grid_zoom(.47, 1), 451 / 960)
+        self.assertEqual(grid_zoom(1 / 1.2, 1), 1 / 1.2)
         view = BoardView()
         self.addCleanup(view.close)
         view.show()
@@ -148,8 +150,7 @@ class CanvasGridTest(unittest.TestCase):
         QTest.mousePress(target, Qt.MouseButton.MiddleButton, pos=center)
         QTest.mouseMove(target, center + QPoint(10, 10))
         self.app.processEvents()
-        self.assertEqual(view._grid_tile_key[-2:], pan_grid_period(80 * view.zoom * target.devicePixelRatioF(),
-                                                                  max(target.width(), target.height()) * target.devicePixelRatioF()))
+        self.assertEqual(view._grid_tile_key[-2:], pan_grid_period(80 * view.zoom * target.devicePixelRatioF()))
         QTest.qWait(100)
         self.assertTrue(view._grid_stationary)
         self.assertFalse(view._rounded_grid_drawn)
@@ -158,41 +159,24 @@ class CanvasGridTest(unittest.TestCase):
         self.assertFalse(view._grid_stationary)
         QTest.mouseRelease(target, Qt.MouseButton.MiddleButton, pos=center)
 
-    def test_nonintegral_grid_pitch_reuses_background_only_at_integer_device_scale(self):
-        class MeasuredView(BoardView):
-            def _pan_grid_period(self, layers, scale):
-                return None  # Exercise the line fallback.
-
-            def __init__(self):
-                super().__init__()
-                self.background_widths = []
-
-            def drawBackground(self, painter, rect):
-                self.background_widths.append(rect.width() * self.zoom)
-                super().drawBackground(painter, rect)
-
-        view = MeasuredView()
+    def test_pan_tiles_even_when_no_exact_zoom_candidate_exists(self):
+        view = BoardView()
         self.addCleanup(view.close)
         view.resize(740, 240)
         view.show()
-        view.set_zoom(1.217)
-        self.app.processEvents()
+        # Simulate a very large physical pitch: a single major cell exceeds the budget.
+        self.assertEqual(pan_grid_period(640), (1, 512))
+        self.assertEqual(grid_zoom(1, 8), 1)
+        view.set_zoom(2 / 1.2**8)
+        self.assertEqual(view.nominal_zoom, 2 / 1.2**8)
         target = view.viewport()
-        if not target.devicePixelRatioF().is_integer():
-            self.assertEqual(view.cacheMode(), view.CacheModeFlag.CacheNone)
-            return
         start = target.rect().center()
-        middle = Qt.MouseButton.MiddleButton
-        QTest.mousePress(target, middle, pos=start)
+        QTest.mousePress(target, Qt.MouseButton.MiddleButton, pos=start)
+        QTest.mouseMove(target, start + QPoint(12, 0))
         self.app.processEvents()
-        view.background_widths.clear()
-        end = start + QPoint(12, 0)
-        QTest.mouseMove(target, end)
-        target.update()
-        self.app.processEvents()
-        QTest.mouseRelease(target, middle, pos=end)
-        self.assertTrue(view.background_widths)
-        self.assertLess(max(view.background_widths), target.width() / 4)
+        self.assertEqual(view.cacheMode(), view.CacheModeFlag.CacheNone)
+        self.assertIsNotNone(view._grid_tile_key)
+        QTest.mouseRelease(target, Qt.MouseButton.MiddleButton, pos=start)
 
 
 class CanvasItemTest(unittest.TestCase):

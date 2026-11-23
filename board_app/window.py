@@ -248,7 +248,7 @@ class MainWindow(DocumentLifecycle, QMainWindow):
         self.zoom_menu.popup(point)
 
     def step_zoom(self, direction):
-        percent = round(self.view.zoom * 100, 8)
+        percent = round(self.view.nominal_zoom * 100, 8)
         values = [value for value in ZOOM_STEPS if (value - percent) * direction > 0]
         if values:
             self.view.set_zoom((min(values) if direction > 0 else max(values)) / 100)
@@ -358,9 +358,9 @@ class MainWindow(DocumentLifecycle, QMainWindow):
         self._refresh_status()
 
     def _refresh_status(self):
-        self.zoom_status.setText(f'{self.view.zoom:.0%}')
-        self.zoom_out.setEnabled(self.view.zoom > .1 + 1e-9)
-        self.zoom_in.setEnabled(self.view.zoom < 8 - 1e-9)
+        self.zoom_status.setText(f'{self.view.nominal_zoom:.0%}')
+        self.zoom_out.setEnabled(self.view.nominal_zoom > .1 + 1e-9)
+        self.zoom_in.setEnabled(self.view.nominal_zoom < 8 - 1e-9)
         self._refresh_history()
 
     def import_image(self):

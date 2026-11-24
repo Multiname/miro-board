@@ -168,3 +168,14 @@ class StrokeCacheTest(unittest.TestCase):
         self.assertIsNotNone(live._pixmap_key)
         live.set_points([[0, 0], [30, 15]])
         self.assertIsNone(live._pixmap_key)
+
+    def test_pixel_phase_does_not_split_at_an_integer_due_to_roundoff(self):
+        widget = QWidget()
+        item = self.make_stroke("brush")
+        self.render(item, widget)
+        expected = self.render(item, widget)
+        key = item._pixmap_key
+        self.assertIsNotNone(key)
+        self.assertEqual(self.render(item, widget, offset=-1e-10), expected)
+        self.assertEqual(item._last_paint_signature, item._raster_signature)
+        self.assertEqual(item._pixmap_key, key)

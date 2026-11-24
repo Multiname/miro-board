@@ -352,7 +352,7 @@ class PropertyPanel(QFrame):
             self.mode.setAccessibleName(label)
             for _, key in TEXT_STYLES:
                 getattr(self, key).setChecked(self._common(texts, key) is True)
-        self.setVisible(visible and self.view._pan is None)
+        self.setVisible(visible and not self.view.panning)
         if visible:
             self.adjustSize()
             self.reposition()

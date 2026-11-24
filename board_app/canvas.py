@@ -3,7 +3,7 @@ from dataclasses import replace
 import json
 from time import perf_counter_ns
 from uuid import uuid4
-from math import ceil, floor, ulp
+from math import ceil, expm1, floor, hypot, trunc, ulp
 from functools import lru_cache
 from pathlib import Path
 
@@ -25,6 +25,10 @@ from board_app.icons import tool_cursor
 
 OBJECT_MIME = "application/x-local-board-objects+json"
 MIN_ZOOM = .1
+PAN_RELEASE_WINDOW_MS = 100
+PAN_DECAY_SECONDS = .2
+PAN_MIN_SPEED = 25.
+PAN_MAX_SPEED = 2600.
 
 
 @lru_cache(maxsize=64)
@@ -96,6 +100,17 @@ class BoardView(QGraphicsView):
         self._grid_visible = self.grid_snap = self.object_snap = True
         self.guides = []
         self._gesture = self._editor = self._pan = None
+        self._pan_sample_time = 0
+        self._pan_sample_delta = QPointF()
+        self._pan_velocity = QPointF()
+        self._pan_frame_time = 0
+        self._pan_frame_period = 0.
+        self._pan_frame_deadline = 0.
+        self._pan_pixel_remainder = QPointF()
+        self._pan_content_bounds = None
+        self._pan_timer = QTimer(self)
+        self._pan_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._pan_timer.timeout.connect(self._advance_pan)
         self._batching_scroll = False
         self._pan_remainder = QPointF()
         self._pointer = None
@@ -175,7 +190,12 @@ class BoardView(QGraphicsView):
     def gesture_active(self):
         return self._gesture is not None
 
+    @property
+    def panning(self):
+        return self._pan is not None or self._pan_timer.isActive()
+
     def finish_interaction(self):
+        self._finish_pan()
         if self._gesture is not None:
             self._gesture.finish()
             self._gesture = None
@@ -233,16 +253,23 @@ class BoardView(QGraphicsView):
     def mousePressEvent(self, event):
         pixel = event.position().toPoint()
         if event.button() == Qt.MouseButton.MiddleButton:
+            already_panning = self.panning
+            self._pan_timer.stop()
             self.hide_tool_cursor()
             self._pan = event.position()
+            self._pan_sample_time = event.timestamp()
+            self._pan_sample_delta = QPointF()
+            self._pan_velocity = QPointF()
             self._grid_stationary = False
             self._update_grid_cache_mode()
             if not self.viewport().devicePixelRatioF().is_integer():
                 self.viewport().update()
-            self.panningChanged.emit(True)
+            if not already_panning:
+                self.panningChanged.emit(True)
             self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
             return
+        self._finish_pan()
         if event.button() != Qt.MouseButton.LeftButton:
             return super().mousePressEvent(event)
         self._set_pointer(event.position())
@@ -273,6 +300,8 @@ class BoardView(QGraphicsView):
         event.accept()
 
     def mouseDoubleClickEvent(self, event):
+        if self._pan_timer.isActive():
+            self._finish_pan()
         item = self._hit(event.position().toPoint())
         if self.tool == "select" and isinstance(item, TextItem) and event.button() == Qt.MouseButton.LeftButton:
             corner = item.corner_at(self.mapToScene(event.position().toPoint()), 5 / self.zoom)
@@ -296,7 +325,9 @@ class BoardView(QGraphicsView):
             event.accept()
             return
         if self._pan is not None:
-            self._pan_to(position)
+            self._pan_to(position, event.timestamp())
+        elif self._pan_timer.isActive():
+            self._set_pointer(position)
         else:
             self._set_pointer(position)
             if self._gesture is not None:
@@ -307,9 +338,24 @@ class BoardView(QGraphicsView):
                 return
         event.accept()
 
-    def _pan_to(self, position):
-        delta = self._limit_camera_delta(position - self._pan)
+    def _pan_to(self, position, timestamp=0):
+        delta = position - self._pan
         self._pan = position
+        if delta.isNull():
+            return
+        start = self.viewportTransform().map(QPointF()) if timestamp else None
+        self._move_pan(self._limit_camera_delta(delta))
+        if timestamp:
+            self._pan_sample_delta += self.viewportTransform().map(QPointF()) - start
+            elapsed = timestamp - self._pan_sample_time
+            # Several mouse events can share a timestamp on the same input tick.
+            if elapsed:
+                self._pan_velocity = (self._pan_sample_delta * (1000 / elapsed)
+                                      if 0 < elapsed < PAN_RELEASE_WINDOW_MS else QPointF())
+                self._pan_sample_time = timestamp
+                self._pan_sample_delta = QPointF()
+
+    def _move_pan(self, delta):
         if delta.isNull():
             return
         if self._grid_stationary:
@@ -318,6 +364,87 @@ class BoardView(QGraphicsView):
             if not self.viewport().devicePixelRatioF().is_integer():
                 self.viewport().update()
         self._move_camera(delta)
+
+    def _release_pan(self, event):
+        position = event.position()
+        timestamp = event.timestamp()
+        self._pan_to(position, timestamp)
+        self._set_pointer(position if self.viewport().rect().contains(position.toPoint()) else None)
+        speed = hypot(self._pan_velocity.x(), self._pan_velocity.y())
+        if (timestamp and 0 <= timestamp - self._pan_sample_time < PAN_RELEASE_WINDOW_MS
+                and speed >= PAN_MIN_SPEED):
+            self._pan_velocity *= min(1., PAN_MAX_SPEED / speed)
+            self._grid_frame_timer.stop()
+            self._pan_pixel_remainder = QPointF()
+            self._pan_frame_time = perf_counter_ns()
+            self._pan_refresh_hz = self.screen().refreshRate() or 60
+            self._pan_frame_period = self._coast_period()
+            self._pan_frame_deadline = self._pan_frame_time + self._pan_frame_period
+            self._schedule_pan_frame(self._pan_frame_time)
+            self._pan = None
+            self._update_cursor()
+        else:
+            self._finish_pan()
+
+    def _coast_period(self):
+        # The timer is independent of presentation. Give the compositor a
+        # second opportunity while the camera can move a pixel per refresh.
+        speed = max(abs(self._pan_velocity.x()), abs(self._pan_velocity.y()))
+        fast = speed * self.viewport().devicePixelRatioF() >= self._pan_refresh_hz
+        return 1_000_000_000 / (self._pan_refresh_hz * (2 if fast else 1))
+
+    def _schedule_pan_frame(self, now):
+        # Round each deadline's remaining delay, rather than rounding the
+        # period up on every frame (e.g. 5.56 ms at 180 Hz).
+        self._pan_timer.start(max(1, round((self._pan_frame_deadline - now) / 1_000_000)))
+
+    def _advance_pan(self):
+        now = perf_counter_ns()
+        elapsed = (now - self._pan_frame_time) / 1_000_000_000
+        self._pan_frame_time = now
+        # Integrate the exponential decay over the measured frame interval.
+        lost = -expm1(-elapsed / PAN_DECAY_SECONDS)
+        step = self._pan_pixel_remainder + self._pan_velocity * (PAN_DECAY_SECONDS * lost)
+        bounded = self._limit_camera_delta(step)
+        hit_x = bounded.x() != step.x()
+        hit_y = bounded.y() != step.y()
+        ratio = self.viewport().devicePixelRatioF()
+        # Physical-pixel steps preserve the release phase for stroke rasters.
+        # Round toward zero to stay inside the bounds. At a hit use the exact
+        # edge instead, even if it is less than one physical pixel away.
+        delta = QPointF(bounded.x() if hit_x else trunc(bounded.x() * ratio) / ratio,
+                        bounded.y() if hit_y else trunc(bounded.y() * ratio) / ratio)
+        self._pan_pixel_remainder = bounded - delta
+        self._move_pan(delta)
+        self._pan_velocity *= 1 - lost
+        if hit_x:
+            self._pan_velocity.setX(0)
+        if hit_y:
+            self._pan_velocity.setY(0)
+        if hypot(self._pan_velocity.x(), self._pan_velocity.y()) < PAN_MIN_SPEED:
+            self._finish_pan()
+        elif self._pan_timer.isActive():
+            now = perf_counter_ns()
+            self._pan_frame_period = self._coast_period()
+            missed = floor((now - self._pan_frame_deadline) / self._pan_frame_period)
+            self._pan_frame_deadline += max(1, missed + 1) * self._pan_frame_period
+            self._schedule_pan_frame(now)
+
+    def _finish_pan(self):
+        if not self.panning:
+            return
+        self._pan_timer.stop()
+        self._pan = None
+        self._pan_content_bounds = None
+        self._grid_frame_timer.stop()
+        self._grid_frame_transform = None
+        self._update_grid_cache_mode()
+        if self._rounded_grid_drawn:
+            self._rounded_grid_drawn = False
+            self.viewport().update()
+        self.panningChanged.emit(False)
+        self._update_cursor(self._pointer.toPoint() if self._pointer is not None else None)
+        self._update_cursor_ring(QRectF())
 
     def _limit_camera_delta(self, delta):
         scene = self.scene()
@@ -335,9 +462,13 @@ class BoardView(QGraphicsView):
                 min(limit_x - offset.x(), max(-limit_x - offset.x(), delta.x())),
                 min(limit_y - offset.y(), max(-limit_y - offset.y(), delta.y())),
             )
-        content = QRectF()
-        for item in scene.by_id.values():
-            content = content.united(item.sceneBoundingRect())
+        content = self._pan_content_bounds
+        if content is None:
+            content = QRectF()
+            for item in scene.by_id.values():
+                content = content.united(item.sceneBoundingRect())
+            if self.panning:
+                self._pan_content_bounds = content
         bounds = transform.mapRect(content)
         # Keep a strip on each axis, even when an object projects to less
         # than one logical pixel at the current zoom.
@@ -351,6 +482,7 @@ class BoardView(QGraphicsView):
         )
 
     def _constrain_camera(self):
+        self._pan_content_bounds = None
         delta = self._limit_camera_delta(QPointF())
         if not delta.isNull():
             self._move_camera(delta)
@@ -391,17 +523,7 @@ class BoardView(QGraphicsView):
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.MiddleButton:
             if self._pan is not None:
-                self._pan_to(event.position())
-            self._pan = None
-            self._grid_frame_timer.stop()
-            self._grid_frame_transform = None
-            self._update_grid_cache_mode()
-            if self._rounded_grid_drawn:
-                self._rounded_grid_drawn = False
-                self.viewport().update()
-            self.panningChanged.emit(False)
-            self._set_pointer(event.position())
-            self._update_cursor(event.position().toPoint())
+                self._release_pan(event)
         elif event.button() == Qt.MouseButton.LeftButton and self._gesture is not None:
             self._set_pointer(event.position())
             gesture = self._gesture
@@ -422,6 +544,7 @@ class BoardView(QGraphicsView):
         event.accept()
 
     def wheelEvent(self, event):
+        self._finish_pan()
         pixel = event.position().toPoint()
         before = self.mapToScene(pixel)
         steps = max(-32, min(32, event.angleDelta().y() / 120))
@@ -441,6 +564,7 @@ class BoardView(QGraphicsView):
         return grid_zoom(self.nominal_zoom, self.viewport().devicePixelRatioF())
 
     def set_zoom(self, target):
+        self._finish_pan()
         target = self._zoom_target(target)
         # Use the geometric viewport centre; QRect.center() rounds toward
         # the top-left and introduces cumulative drift between zoom stops.
@@ -464,12 +588,14 @@ class BoardView(QGraphicsView):
         layers = visible_grid_layers(self.zoom)
         cache_lines = (self.grid_visible and ratio.is_integer()
                        and not self._can_tile_grid(layers, self.zoom * ratio))
-        if self._pan is not None and not self._grid_stationary:
+        if self.panning and not self._grid_stationary:
             cache_lines = False
         mode = self.CacheModeFlag.CacheBackground if cache_lines else self.CacheModeFlag.CacheNone
         self.setCacheMode(mode)
 
     def event(self, event):
+        if event.type() in (QEvent.Type.Hide, QEvent.Type.WindowDeactivate):
+            self._finish_pan()
         if event.type() in (QEvent.Type.Show, QEvent.Type.DevicePixelRatioChange):
             self._update_grid_cache_mode()
             if event.type() == QEvent.Type.DevicePixelRatioChange:
@@ -670,7 +796,7 @@ class BoardView(QGraphicsView):
         self.viewport().setCursor(shape)
 
     def _cursor_ring(self):
-        if self._pointer is None or self._pan is not None or self.tool not in ("brush", "highlighter"):
+        if self._pointer is None or self.panning or self.tool not in ("brush", "highlighter"):
             return QRectF()
         diameter = self.scene().settings[self.tool]['width'] * self.zoom
         rect = QRectF(0, 0, diameter, diameter)
@@ -846,7 +972,7 @@ class BoardView(QGraphicsView):
         layers = visible_grid_layers(self.zoom)
         transform = painter.deviceTransform()
         scale = transform.m11()
-        moving = self._pan is not None and not self._grid_stationary
+        moving = self.panning and not self._grid_stationary
         period = None
         integral = self._can_tile_grid(layers, scale)
         if (self.grid_visible and scale > 0 and scale == transform.m22()
@@ -860,7 +986,7 @@ class BoardView(QGraphicsView):
             brush = self._tile_brush(layers, scale, *period)
             if moving and (not integral or not (dx.is_integer() and dy.is_integer())):
                 self._rounded_grid_drawn = True
-                if not self._grid_frame_timer.isActive():
+                if self._pan is not None and not self._grid_frame_timer.isActive():
                     hz = self.screen().refreshRate() or 60
                     self._grid_frame_timer.start(max(1, round(1000 / hz)))
             if not (dx.is_integer() and dy.is_integer()):

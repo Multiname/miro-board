@@ -33,8 +33,11 @@ class UIFixes(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(positions, [p.pos() for p in self.window.floating_panels])
         QTest.mouseRelease(self.view.viewport(), Qt.MouseButton.MiddleButton, pos=QPoint(540, 380))
-        self.app.processEvents()
+        if self.view.panning:
+            self.assertFalse(self.window.properties.isVisible())
+            QTest.qWait(1000)
         self.assertTrue(self.window.properties.isVisible())
+        self.assertEqual(positions, [p.pos() for p in self.window.floating_panels])
 
     def test_physical_tool_key(self):
         event = QKeyEvent(QEvent.Type.KeyPress, 0x0418, Qt.KeyboardModifier.NoModifier, 0x30, 0x42, 0, 'и')

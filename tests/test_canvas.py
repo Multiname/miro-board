@@ -1,15 +1,16 @@
 import unittest
 from dataclasses import replace
+from unittest.mock import patch
 
 from PyQt6.QtCore import QEvent, QMimeData, QObject, QPoint, QPointF, QRectF, Qt
-from PyQt6.QtGui import QImage, QPainter, QKeyEvent, QMouseEvent, QRegion, QTextFormat, QUndoStack, QWheelEvent
+from PyQt6.QtGui import QImage, QPainter, QKeyEvent, QMouseEvent, QPixmapCache, QRegion, QTextFormat, QUndoStack, QWheelEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QGraphicsScene, QGraphicsView, QStyleOptionGraphicsItem
 
 from board_app.canvas import BoardView, grid_zoom, pan_grid_period
 from board_app.history import DocumentCommand
 from board_app.items import item_to_data, make_item
-from board_app.model import BoardDocument
+from board_app.model import BoardDocument, ObjectData
 from tests.test_model import board_data
 
 
@@ -512,6 +513,187 @@ class ViewInteractionTests(unittest.TestCase):
         self.assertEqual(updates, [QPointF(5, 7)])
         self.view._pan_to(QPointF(3, 4))
         self.assertEqual(updates, [QPointF(5, 7), QPointF(3, 4)])
+
+    def _pan_event(self, kind, position, timestamp):
+        class TimedMouseEvent(QMouseEvent):
+            def timestamp(self):
+                return timestamp
+
+        middle, no_button = Qt.MouseButton.MiddleButton, Qt.MouseButton.NoButton
+        button = no_button if kind == QEvent.Type.MouseMove else middle
+        buttons = no_button if kind == QEvent.Type.MouseButtonRelease else middle
+        event = TimedMouseEvent(kind, position, self.target.mapToGlobal(position),
+                                button, buttons, Qt.KeyboardModifier.NoModifier)
+        QApplication.sendEvent(self.target, event)
+
+    def _flick(self, delta, release_time=1035, position=None):
+        start = QPointF(self.p) if position is None else position
+        self._pan_event(QEvent.Type.MouseButtonPress, start, 1000)
+        self._pan_event(QEvent.Type.MouseMove, start + delta, 1030)
+        self._pan_event(QEvent.Type.MouseButtonRelease, start + delta, release_time)
+
+    def test_pan_coasts_and_restores_the_stationary_grid(self):
+        self.view.set_zoom(.1)
+        self.view._move_camera(QPointF(.25, .375))
+        initial = self.view.viewportTransform().map(QPointF())
+        signals = []
+        self.view.panningChanged.connect(signals.append)
+        self._flick(QPointF(30, -15))
+        released = self.view.viewportTransform().map(QPointF())
+        self.assertAlmostEqual(released.x() - initial.x(), 30)
+        self.assertAlmostEqual(released.y() - initial.y(), -15)
+        self.assertEqual(signals, [True])
+
+        self.qt.qWait(60)
+        moving = self.view.viewportTransform().map(QPointF())
+        self.assertGreater(moving.x(), released.x())
+        self.assertLess(moving.y(), released.y())
+        self.assertTrue(self.view._rounded_grid_drawn)
+
+        self.qt.qWait(240)
+        later = self.view.viewportTransform().map(QPointF())
+        self.qt.qWait(60)
+        self.assertLess(self.view.viewportTransform().map(QPointF()).x() - later.x(),
+                        moving.x() - released.x())
+        self.qt.qWait(700)
+        stopped = self.view.viewportTransform().map(QPointF())
+        self.assertGreater(stopped.x(), moving.x())
+        self.assertEqual(signals, [True, False])
+        self.assertFalse(self.view._rounded_grid_drawn)
+        self.assertFalse(self.view._grid_frame_timer.isActive())
+        self.qt.qWait(30)
+        self.assertEqual(self.view.viewportTransform().map(QPointF()), stopped)
+        self.assertEqual(self.view.undo_stack.count(), 0)
+
+    def test_pan_coast_reuses_stroke_rasters_at_the_release_pixel_phase(self):
+        scene = self.view.scene()
+        strokes = [
+            scene.insert(ObjectData('stroke', x=-180, y=y, payload={
+                **self.view.stroke_styles[mode], 'mode': mode,
+                'points': [[index * .6, index % 17] for index in range(200)],
+            }))
+            for mode, y in [('brush', -90), ('highlighter', -50)]
+        ]
+        self.view._move_camera(QPointF(.25, .375))
+        ratio = self.target.devicePixelRatioF()
+        now = 1_000_000_000
+        with patch('board_app.canvas.perf_counter_ns', side_effect=lambda: now):
+            self._flick(QPointF(36, 24) / ratio)
+            self.target.grab()
+            self.target.grab()
+            keys = [stroke._pixmap_key for stroke in strokes]
+            for key in keys:
+                self.assertIsNotNone(key)
+                self.assertFalse(QPixmapCache.find(key).isNull())
+            release = self.view.viewportTransform().map(QPointF())
+            transform = self.view.transform()
+            for _ in range(20):
+                now += 6_000_000
+                self.view._advance_pan()
+                self.target.grab()
+                offset = (self.view.viewportTransform().map(QPointF()) - release) * ratio
+                self.assertAlmostEqual(offset.x(), round(offset.x()))
+                self.assertAlmostEqual(offset.y(), round(offset.y()))
+                for stroke, key in zip(strokes, keys):
+                    self.assertEqual(stroke._pixmap_key, key)
+                    self.assertEqual(stroke._last_paint_signature, stroke._raster_signature)
+            self.assertGreater(offset.x(), 65)
+            if ratio == 1:
+                self.assertEqual(self.view.transform(), transform)
+
+    def test_pan_coast_timer_tracks_a_180_hz_screen_without_rounding_every_frame_up(self):
+        now = 1_000_000_000
+        with (patch('board_app.canvas.perf_counter_ns', side_effect=lambda: now),
+              patch.object(self.view, 'screen') as screen):
+            screen.return_value.refreshRate.return_value = 180.
+            self._flick(QPointF(30, 15))
+            delays = []
+            for _ in range(36):
+                delay = self.view._pan_timer.interval()
+                delays.append(delay)
+                now += delay * 1_000_000
+                self.view._advance_pan()
+            self.assertEqual(set(delays), {2, 3})
+            self.assertEqual(sum(delays), 100)
+            self.view._pan_velocity = QPointF(140, 70) / self.target.devicePixelRatioF()
+            self.view._advance_pan()
+            self.assertAlmostEqual(self.view._pan_frame_period, 1_000_000_000 / 180)
+
+    def test_pan_release_after_pause_does_not_coast(self):
+        signals = []
+        self.view.panningChanged.connect(signals.append)
+        self._flick(QPointF(30, -15), release_time=1200)
+        released = self.view.viewportTransform()
+        self.assertEqual(signals, [True, False])
+        self.qt.qWait(60)
+        self.assertEqual(self.view.viewportTransform(), released)
+
+    def test_pan_coast_slides_along_content_edge_and_zoom_stops_it(self):
+        image = next(o for o in BoardDocument.from_dict(board_data()).objects if o.kind == 'image')
+        item = self.view.scene().insert(image)
+        bounds = item.sceneBoundingRect()
+        self.view.centerOn(bounds.center())
+        limit = self.view._limit_camera_delta(QPointF(10000, 0)).x()
+        gap = .25 / self.target.devicePixelRatioF()
+        self.view._move_camera(QPointF(limit - 30 - gap, 0))
+        self._flick(QPointF(30, 15))
+        released = self.view.viewportTransform().mapRect(bounds)
+        self.assertAlmostEqual(released.left(), self.target.width() - 1 - gap)
+        self.qt.qWait(100)
+        moving = self.view.viewportTransform().mapRect(bounds)
+        self.assertAlmostEqual(moving.left(), self.target.width() - 1)
+        self.assertGreater(moving.top(), released.top() + 10)
+        self.assertTrue(self.view.panning)
+        self.view.set_zoom(2)
+        zoomed = self.view.viewportTransform()
+        self.qt.qWait(50)
+        self.assertEqual(self.view.viewportTransform(), zoomed)
+        self.assertFalse(self.view.panning)
+
+    def test_regrab_stops_the_coast_and_a_click_does_not_restart_it(self):
+        signals = []
+        self.view.panningChanged.connect(signals.append)
+        self._flick(QPointF(30, 15))
+        start = QPointF(self.p)
+        self._pan_event(QEvent.Type.MouseButtonPress, start, 1040)
+        grabbed = self.view.viewportTransform()
+        self.qt.qWait(50)
+        self.assertEqual(self.view.viewportTransform(), grabbed)
+        self._pan_event(QEvent.Type.MouseButtonRelease, start, 1090)
+        self.qt.qWait(50)
+        self.assertEqual(self.view.viewportTransform(), grabbed)
+        self.assertEqual(signals, [True, False])
+
+    def test_pan_coast_stops_at_the_empty_canvas_corner(self):
+        self.view.set_zoom(.1)
+        limit = self.view._limit_camera_delta(QPointF(10000, -10000))
+        self.view._move_camera(limit - QPointF(35, -35))
+        initial = self.view.viewportTransform().map(QPointF())
+        self._flick(QPointF(30, -30))
+        self.qt.qWait(100)
+        origin = self.view.viewportTransform().map(QPointF())
+        self.assertAlmostEqual(origin.x() - initial.x(), 35)
+        self.assertAlmostEqual(origin.y() - initial.y(), -35)
+        self.assertTrue(QRectF(self.target.rect()).contains(origin))
+        self.assertFalse(self.view.panning)
+
+    def test_pan_coast_uses_the_final_motion_and_stops_before_editing(self):
+        self.view.set_tool("brush")
+        start = QPointF(self.p)
+        self._pan_event(QEvent.Type.MouseButtonPress, start, 1000)
+        self._pan_event(QEvent.Type.MouseMove, start + QPointF(30, 0), 1030)
+        self._pan_event(QEvent.Type.MouseButtonRelease, start + QPointF(15, 0), 1045)
+        released = self.view.viewportTransform().dx()
+        self.qt.qWait(60)
+        self.assertLess(self.view.viewportTransform().dx(), released)
+        self.assertTrue(self.view._cursor_ring().isEmpty())
+        self.click(self.q)
+        clicked = self.view.viewportTransform()
+        self.qt.qWait(60)
+        self.assertEqual(self.view.viewportTransform(), clicked)
+        self.assertFalse(self.view.panning)
+        self.assertFalse(self.view._cursor_ring().isEmpty())
+        self.assertEqual(self.view.undo_stack.count(), 1)
 
     def test_empty_canvas_keeps_the_same_scene_limits_across_zooms(self):
         def pan_to_corner(zoom, direction):

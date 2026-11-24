@@ -1,6 +1,6 @@
 """Graphics items for the objects stored in a board document."""
 
-from math import floor, ulp
+from math import ulp
 from time import monotonic
 
 from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
@@ -310,11 +310,13 @@ class StrokeItem(QGraphicsPathItem):
         if transform.type().value > QTransform.TransformationType.TxScale.value:
             return False
 
-        # Integer physical translations can reuse the raster. Keep the
-        # fractional origin so moving by a fraction of a pixel stays exact.
-        x, y = floor(transform.dx()), floor(transform.dy())
+        # Round before splitting the origin so float noise near an integer
+        # never gives the same physical position two different cache keys.
+        phase_units = 100_000_000
+        x, phase_x = divmod(round(transform.dx() * phase_units), phase_units)
+        y, phase_y = divmod(round(transform.dy() * phase_units), phase_units)
         scale_x, scale_y = transform.m11(), transform.m22()
-        phase_x, phase_y = round(transform.dx() - x, 8), round(transform.dy() - y, 8)
+        phase_x, phase_y = phase_x / phase_units, phase_y / phase_units
         hints = painter.renderHints()
         signature = (scale_x, scale_y, phase_x, phase_y, hints)
         raster_transform = QTransform(scale_x, 0, 0, scale_y, phase_x, phase_y)

@@ -57,7 +57,10 @@ def measure(app, window, sign, stroke_mode):
         reader.start()
         middle = Qt.MouseButton.MiddleButton
         start = QPoint(1280, 660)
-        QTest.mousePress(target, middle, pos=start)
+        pos = QPointF(start)
+        press = QMouseEvent(QEvent.Type.MouseButtonPress, pos, target.mapToGlobal(pos),
+                            middle, middle, Qt.KeyboardModifier.NoModifier)
+        QApplication.sendEvent(target, press)
         try:
             if not ready.wait(5):
                 raise RuntimeError("No desktop frames received from FFmpeg")
@@ -80,7 +83,12 @@ def measure(app, window, sign, stroke_mode):
                 app.processEvents()
                 previous = step
                 moves += 1
-            QTest.mouseRelease(target, middle, pos=start)
+            # Keep the same untimed synthetic input as the sweep so the
+            # measurement ends at the baseline instead of coasting past it.
+            pos = QPointF(start)
+            release = QMouseEvent(QEvent.Type.MouseButtonRelease, pos, target.mapToGlobal(pos),
+                                  middle, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
+            QApplication.sendEvent(target, release)
             app.processEvents()
             duration = perf_counter() - begin
             sleep(.35)

@@ -136,13 +136,13 @@ foreach ($ratio in '1', '1.25', '1.5', '2') {
     $env:QT_SCALE_FACTOR = $ratio
     .\.venv\Scripts\python.exe -m unittest tests.test_canvas.ViewInteractionTests tests.test_canvas.CanvasGridTest tests.test_frame_monitor tests.test_ui_fixes.UIFixes.test_pan_keeps_chrome_and_restores_properties -q
 }
-.\.venv\Scripts\python.exe -m py_compile board_app/canvas.py board_app/properties.py pan_fps.py tests/test_canvas.py tests/test_ui_fixes.py
+.\.venv\Scripts\python.exe -m py_compile board_app/canvas.py board_app/properties.py tools/pan_fps.py tests/test_canvas.py tests/test_ui_fixes.py
 git -c core.safecrlf=false diff --check
 ```
 
 В Qt без экрана выполнено 194 теста, прошли 193, проверка нативной полосы заголовка пропущена. В Qt Windows прошли все 34 целевых теста при каждом из четырёх коэффициентов экрана. Проверены направление последнего движения, замедление, отпускание после паузы, остановка в углу пустой доски и скольжение вдоль края области объектов. Проверены прерывание при повторном захвате, зуме и начале рисования, возврат точной сетки и панели свойств, положение закреплённых панелей и отсутствие записей в истории от перемещения камеры. Компиляция и проверка diff завершились без ошибок.
 
-Ввод подавался синтетическими событиями Qt. Ручную плавность и частоту вывода кадров на монитор не измеряли. Стенд `pan_fps.py` проверен компиляцией. Захват рабочего стола через FFmpeg не запускался.
+Ввод подавался синтетическими событиями Qt. Ручную плавность и частоту вывода кадров на монитор не измеряли. Стенд `tools/pan_fps.py` проверен компиляцией. Захват рабочего стола через FFmpeg не запускался.
 
 <a id="select-all-20261123"></a>
 ## Выделение всех объектов по Ctrl+A — 23 ноября 2026 года
@@ -174,14 +174,14 @@ git -c core.safecrlf=false diff --check
 <a id="grid-pan-zoom-20261123"></a>
 ## Подбор фактического зума и текстуры при панорамировании — 23 ноября 2026 года
 
-Нативное окно Windows, пустой холст, DPR 1, сетка включена. Через `pan_fps.measure` выполнены восемь шестисекундных серий, по одной на каждую диагональ и вариант. Контроль воспроизводит прежний выбор масштаба и режима фона. При запросе 46,5136% фактический зум стал 46,5625%; видимый FPS (↘ / ↗) вырос с 101,3 / 99,6 до 153,9 / 151,2. Число пауз более 11 мс уменьшилось с 265 / 269 до 104 / 111. На 83⅓% оба варианта использовали точный фрагмент: 158,9 / 159,5 и 156,1 / 157,5 FPS соответственно. Это изменение контрольной полосы рабочего стола; длительный прогон и измерение на других DPR не проводились.
+Нативное окно Windows, пустой холст, DPR 1, сетка включена. Через `tools.pan_fps.measure` выполнены восемь шестисекундных серий, по одной на каждую диагональ и вариант. Контроль воспроизводит прежний выбор масштаба и режима фона. При запросе 46,5136% фактический зум стал 46,5625%; видимый FPS (↘ / ↗) вырос с 101,3 / 99,6 до 153,9 / 151,2. Число пауз более 11 мс уменьшилось с 265 / 269 до 104 / 111. На 83⅓% оба варианта использовали точный фрагмент: 158,9 / 159,5 и 156,1 / 157,5 FPS соответственно. Это изменение контрольной полосы рабочего стола; длительный прогон и измерение на других DPR не проводились.
 
 При `QT_QPA_PLATFORM=offscreen` команда `.\.venv\Scripts\python.exe -m unittest discover -s tests -q` выполнила 184 теста: 183 прошли, один пропущен. При `QT_SCALE_FACTOR=1.25` прошли все шесть тестов `-m unittest tests.test_canvas.CanvasGridTest -q`.
 
 <a id="grid-pan-stop-20261123"></a>
 ## Многоклеточная сетка и остановка с зажатой СКМ — 23 ноября 2026 года
 
-На пустом холсте Windows при 83⅓%, DPR 1 и выключенном D выполнены восемь шестисекундных серий через `pan_fps.measure`. Порядок пар диагоналей: линии, фрагмент, фрагмент, линии. В контрольных сериях возврат None из _pan_grid_period принудительно включал обычный фон. Видимый FPS рабочего стола (↘ / ↗): 102,7 / 90,5; 131,2 / 135,5; 132,4 / 133,1; 85,9 / 85,4. P99 интервала при линиях 21,24–22,49 мс, при фрагменте 17,70–18,30 мс. Абсолютная скорость зависит от нагрузки. Видимый FPS других масштабов не измерялся.
+На пустом холсте Windows при 83⅓%, DPR 1 и выключенном D выполнены восемь шестисекундных серий через `tools.pan_fps.measure`. Порядок пар диагоналей: линии, фрагмент, фрагмент, линии. В контрольных сериях возврат None из _pan_grid_period принудительно включал обычный фон. Видимый FPS рабочего стола (↘ / ↗): 102,7 / 90,5; 131,2 / 135,5; 132,4 / 133,1; 85,9 / 85,4. P99 интервала при линиях 21,24–22,49 мс, при фрагменте 17,70–18,30 мс. Абсолютная скорость зависит от нагрузки. Видимый FPS других масштабов не измерялся.
 
 Дополнительная проверка 23 ноября 2026 года перед коммитом: для ширины 2560 физических пикселей, DPR 1, масштаба `2 / 1.2**8` (46,51%) функции visible_grid_layers и pan_grid_period дают крупный шаг 148,843545 пикселя и отсутствие подходящего фрагмента. Лучшее расчётное отклонение на краю составляет 1,345 пикселя. Повторный полный прогон offscreen: 183 теста прошли, один пропущен.
 
@@ -235,7 +235,7 @@ Desktop Duplication потребовал запуск вне песочницы.
 <a id="pan-memory-d-20261123"></a>
 ## Память при панорамировании и влияние режима D — 23 ноября 2026 года
 
-В одном нативном процессе Windows использован `pan_fps.main()` с аргументами `../Доска.board --draw-dense --grid` и двенадцатью значениями `on`. Временная обёртка вокруг `pan_fps.measure` удерживала тестовое окно поверх остальных и после каждой серии читала PrivateUsage и WorkingSetSize процесса Python через GetProcessMemoryInfo. На каждую пару диагоналей режим D выставлялся по циклу «выкл., вкл., вкл., выкл.». Монитор AQ27H1, 179,999 Гц, область 2560 × 1369, DPR 1, сетка включена. На сцене шесть дополнительно нарисованных штрихов по 590 точек.
+В одном нативном процессе Windows использован `tools.pan_fps.main()` с аргументами `../Доска.board --draw-dense --grid` и двенадцатью значениями `on`. Временная обёртка вокруг `tools.pan_fps.measure` удерживала тестовое окно поверх остальных и после каждой серии читала PrivateUsage и WorkingSetSize процесса Python через GetProcessMemoryInfo. На каждую пару диагоналей режим D выставлялся по циклу «выкл., вкл., вкл., выкл.». Монитор AQ27H1, 179,999 Гц, область 2560 × 1369, DPR 1, сетка включена. На сцене шесть дополнительно нарисованных штрихов по 590 точек.
 
 Все 24 серии по 6 секунд прошли проверку движения и возврата контрольной полосы Desktop Duplication. Частная память после первой серии 58,11 МиБ, максимум 58,48, после последней 58,27. Рабочий набор 95,11–95,87 МиБ. Во всех сериях 59 элементов сцены вместе с дочерними элементами управления и 6 записей отмены. При D выкл. видимый FPS 142,5–148,8 (первая пара 146,0/144,5, последняя 145,9/145,7), при D вкл. 112,8–120,2. Стоимость панели и рамок по отдельности не измерялась. Предварительные попытки с перекрытой полосой или неподтверждённым возвратом кадра исключены из сравнения. Результат относится к 144 секундам движения на фиксированной сцене. Продолжительное редактирование и память GPU не измерялись.
 
@@ -269,7 +269,7 @@ git -c core.safecrlf=false diff --check
 
 ```powershell
 $env:QT_SCALE_FACTOR = '1'
-.\.venv\Scripts\python.exe pan_fps.py '../Доска.board' --draw-dense --grid on --strokes uncached current current uncached
+.\.venv\Scripts\python.exe -m tools.pan_fps '../Доска.board' --draw-dense --grid on --strokes uncached current current uncached
 Get-FileHash '../Доска.board'
 ```
 
@@ -292,7 +292,7 @@ Get-FileHash '../Доска.board'
 $env:QT_QPA_PLATFORM = 'offscreen'
 $env:QT_SCALE_FACTOR = '1'
 .\.venv\Scripts\python.exe -m unittest discover -s tests -q
-.\.venv\Scripts\python.exe -m py_compile pan_fps.py board_app/items.py board_app/gestures.py
+.\.venv\Scripts\python.exe -m py_compile tools/pan_fps.py board_app/items.py board_app/gestures.py
 Remove-Item Env:QT_QPA_PLATFORM
 foreach ($ratio in @('1', '1.25', '1.5', '2')) {
     $env:QT_SCALE_FACTOR = $ratio
@@ -311,7 +311,7 @@ git -c core.safecrlf=false diff --check
 Команда из корня проекта:
 
 ```powershell
-.\.venv\Scripts\python.exe pan_fps.py '../Доска.board' --grid on --strokes current device hidden hidden device current
+.\.venv\Scripts\python.exe -m tools.pan_fps '../Доска.board' --grid on --strokes current device hidden hidden device current
 ```
 
 Основной монитор AQ27H1, 179,999 Гц, масштаб экрана и доски 100%, область просмотра 2560×1369, сетка включена, FFmpeg 8.1.1. В каждом режиме выполнено два шестисекундных движения туда и обратно на каждой диагонали. На доске пять готовых штрихов. Режим `device` временно включал для них `DeviceCoordinateCache`, режим `hidden` скрывал их только в памяти. SHA-256 исходного файла до и после сравнения совпал.
@@ -339,7 +339,7 @@ git -c core.safecrlf=false diff --check
 $env:QT_QPA_PLATFORM = 'offscreen'
 $env:QT_SCALE_FACTOR = '1'
 .\.venv\Scripts\python.exe -m unittest discover -s tests -q
-.\.venv\Scripts\python.exe -m py_compile pan_fps.py
+.\.venv\Scripts\python.exe -m py_compile tools/pan_fps.py
 git -c core.safecrlf=false diff --check
 Get-FileHash '../Доска.board'
 ```
@@ -347,7 +347,7 @@ Get-FileHash '../Доска.board'
 <a id="desktop-pan-fps-20261122"></a>
 ## Частота смены изображения холста на рабочем столе Windows — 22 ноября 2026 года
 
-Команда из корня проекта: `.\.venv\Scripts\python.exe pan_fps.py '../Доска.board'`. Требуется FFmpeg с фильтром ddagrab и доступом к Desktop Duplication активного рабочего стола. Основной монитор AQ27H1, 179,999 Гц, масштаб экрана и доски 100%, область просмотра 2560×1369. Для каждой диагонали программно удерживалась СКМ, по 6 секунд движения туда и обратно. Порядок серий: сетка включена, выключена, выключена, включена.
+Команда из корня проекта: `.\.venv\Scripts\python.exe -m tools.pan_fps '../Доска.board'`. Требуется FFmpeg с фильтром ddagrab и доступом к Desktop Duplication активного рабочего стола. Основной монитор AQ27H1, 179,999 Гц, масштаб экрана и доски 100%, область просмотра 2560×1369. Для каждой диагонали программно удерживалась СКМ, по 6 секунд движения туда и обратно. Порядок серий: сетка включена, выключена, выключена, включена.
 
 Отдельный процесс вычислял контрольные суммы полосы 480×8 пикселей, пересекающей портрет на всей траектории. Указатель исключён из захвата. FPS вычислен делением числа изменений контрольной суммы соседних захватов на длительность движения. В каждой серии проверялось возвращение полосы к исходной контрольной сумме.
 
@@ -406,7 +406,7 @@ foreach ($factor in '1.25','1.5') {
     .\.venv\Scripts\python.exe -m unittest tests.test_canvas.CanvasGridTest -q
 }
 $env:QT_SCALE_FACTOR = '1.25'
-.\.venv\Scripts\python.exe pan_benchmark.py --grid-board '../Доска.board'
+.\.venv\Scripts\python.exe -m tools.pan_benchmark --grid-board '../Доска.board'
 $env:QT_QPA_PLATFORM = 'offscreen'
 $env:QT_SCALE_FACTOR = '1'
 .\.venv\Scripts\python.exe -m unittest discover -s tests -q
@@ -428,7 +428,7 @@ git diff --check
 ```powershell
 $env:QT_QPA_PLATFORM = 'windows'
 $env:QT_SCALE_FACTOR = '1'
-.\.venv\Scripts\python.exe pan_benchmark.py --grid-board '../Доска.board'
+.\.venv\Scripts\python.exe -m tools.pan_benchmark --grid-board '../Доска.board'
 foreach ($factor in '1', '1.25', '1.5', '2') {
     $env:QT_SCALE_FACTOR = $factor
     .\.venv\Scripts\python.exe -m unittest tests.test_canvas.CanvasGridTest -q
@@ -490,10 +490,10 @@ Qt Windows, тестовая «Доска.board», сетка выключена
 ```powershell
 $env:QT_QPA_PLATFORM = 'windows'
 $env:QT_SCALE_FACTOR = '1'
-.\.venv\Scripts\python.exe pan_benchmark.py --board '../Доска.board'
+.\.venv\Scripts\python.exe -m tools.pan_benchmark --board '../Доска.board'
 foreach ($factor in '1', '1.25', '1.5', '2') {
     $env:QT_SCALE_FACTOR = $factor
-    .\.venv\Scripts\python.exe pan_benchmark.py --edges
+    .\.venv\Scripts\python.exe -m tools.pan_benchmark --edges
 }
 $env:QT_QPA_PLATFORM = 'offscreen'
 Remove-Item Env:QT_SCALE_FACTOR -ErrorAction SilentlyContinue
@@ -510,7 +510,7 @@ git diff --check
 $env:QT_QPA_PLATFORM = 'windows'
 foreach ($factor in '1', '1.25', '1.5') {
     $env:QT_SCALE_FACTOR = $factor
-    .\.venv\Scripts\python.exe pan_benchmark.py --board '../Доска.board'
+    .\.venv\Scripts\python.exe -m tools.pan_benchmark --board '../Доска.board'
 }
 ```
 
@@ -535,10 +535,10 @@ P95 в миллисекундах, первый / второй прогон:
 $env:QT_QPA_PLATFORM = 'windows'
 foreach ($factor in '1', '1.25', '1.5', '2') {
     $env:QT_SCALE_FACTOR = $factor
-    .\.venv\Scripts\python.exe pan_benchmark.py --edges
+    .\.venv\Scripts\python.exe -m tools.pan_benchmark --edges
 }
 $env:QT_SCALE_FACTOR = '1.25'
-.\.venv\Scripts\python.exe pan_benchmark.py
+.\.venv\Scripts\python.exe -m tools.pan_benchmark
 .\.venv\Scripts\python.exe -m unittest tests.test_canvas.ViewInteractionTests.test_pan_moves_image_with_fractional_pointer_steps -q
 $env:QT_QPA_PLATFORM = 'offscreen'
 $env:QT_SCALE_FACTOR = '1'
@@ -557,11 +557,11 @@ git diff --check
 $env:QT_QPA_PLATFORM = 'offscreen'
 foreach ($factor in @('1', '1.25')) {
     $env:QT_SCALE_FACTOR = $factor
-    .\.venv\Scripts\python.exe pan_benchmark.py
+    .\.venv\Scripts\python.exe -m tools.pan_benchmark
 }
 $env:QT_QPA_PLATFORM = 'windows'
 $env:QT_SCALE_FACTOR = '1.25'
-.\.venv\Scripts\python.exe pan_benchmark.py
+.\.venv\Scripts\python.exe -m tools.pan_benchmark
 .\.venv\Scripts\python.exe -m unittest tests.test_canvas.ViewInteractionTests.test_pan_moves_image_with_fractional_pointer_steps -q
 $env:QT_QPA_PLATFORM = 'offscreen'
 $env:QT_SCALE_FACTOR = '1'

@@ -1,4 +1,4 @@
-"""Measure synchronous Qt pan and paint work. Run with python pan_benchmark.py."""
+"""Measure synchronous Qt pan and paint work. Run with python tools/pan_benchmark.py."""
 import argparse
 from math import ceil
 from statistics import median

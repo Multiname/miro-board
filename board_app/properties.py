@@ -162,13 +162,19 @@ class PropertyPanel(QFrame):
             setattr(self, key, button)
             text_layout.addWidget(button)
         self.alignment = tool_button('left', 'Выравнивание текста')
-        self.alignment_popup = QFrame(self, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
-        self.alignment_popup.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.alignment_popup = QWidget(self, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint
+                                       | Qt.WindowType.NoDropShadowWindowHint)
+        self.alignment_popup.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.alignment_popup.setProperty('boardFormatting', True)
-        self.alignment_popup.setObjectName('alignmentPopup')
         PopupState(self.alignment_popup, self.alignment)
-        self.alignment_popup.setStyleSheet('QFrame#alignmentPopup { background: white; border: 1px solid #ededeb; border-radius: 10px; }')
-        alignment_layout = QHBoxLayout(self.alignment_popup)
+        surface = QFrame(self.alignment_popup)
+        surface.setObjectName('alignmentSurface')
+        surface.setStyleSheet('QFrame#alignmentSurface { background: white; border: 1px solid #ededeb; border-radius: 10px; }')
+        shadow(surface)
+        popup_layout = QHBoxLayout(self.alignment_popup)
+        popup_layout.setContentsMargins(16, 16, 16, 16)
+        popup_layout.addWidget(surface)
+        alignment_layout = QHBoxLayout(surface)
         alignment_layout.setContentsMargins(6, 6, 6, 6)
         alignment_layout.setSpacing(2)
         self.alignment_buttons = {}
@@ -218,7 +224,9 @@ class PropertyPanel(QFrame):
 
     def _open_alignment(self):
         self.alignment_popup.adjustSize()
-        point = self.alignment.mapToGlobal(QPoint((self.alignment.width() - self.alignment_popup.width()) // 2, self.alignment.height() + 10))
+        shadow_top = self.alignment_popup.layout().contentsMargins().top()
+        point = self.alignment.mapToGlobal(QPoint((self.alignment.width() - self.alignment_popup.width()) // 2,
+                                                  self.alignment.height() + 10 - shadow_top))
         bounds = self.screen().availableGeometry()
         self.alignment_popup.move(max(bounds.left(), min(point.x(), bounds.right() - self.alignment_popup.width() + 1)),
                                   max(bounds.top(), min(point.y(), bounds.bottom() - self.alignment_popup.height() + 1)))

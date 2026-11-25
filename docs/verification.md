@@ -5,6 +5,9 @@
 - [Актуальная проверка](#current-verification)
 - История проверок
   - 25.11.2026
+    - [Тень меню троеточия и масштаба](#board-menu-shadows-20261125)
+    - [Прозрачность и тень подменю выравнивания](#alignment-popup-shadow-20261125)
+    - [Направляющая по дробным границам изображения](#text-resize-fractional-image-edges-20261125)
     - [Розовая направляющая при изменении размера текста](#text-resize-guide-priority-20261125)
     - [Привязки рамки текста и граней при перемещении](#text-resize-and-drag-snapping-20261125)
     - [Вставка локального изображения из буфера обмена](#clipboard-local-image-20261125)
@@ -71,6 +74,29 @@
     - [Первая версия доски](#архив-проверка-первой-версии-от-19-ноября-2026-года)
 
 <a id="current-verification"></a>
+## Первое отображение меню в Windows — 25 ноября 2026 года
+
+До исправления замер `QGraphicsDropShadowEffect.boundingRectFor` для окна меню 148×128 вернул прямоугольник 176×156 со смещением (−14, −12). Он совпал с областью обновления из сообщения `UpdateLayeredWindowIndirect`. Расширенный тест `tests.test_ui_fixes.UIFixes.test_board_submenus_and_zoom_render_panel_shadow` выявил эффект на окне каждого из четырёх меню. После исправления тест проверяет, что эффект не расширяет область обновления окна, а углы и пиксели тени сохраняются.
+
+С `QT_QPA_PLATFORM=windows` команда `.\.venv\Scripts\python.exe -m unittest tests.test_ui_fixes` прошла все 21 тест. Проверка тени отдельно прошла с `QT_SCALE_FACTOR=1.25`. Дополнительный сценарий через `.\.venv\Scripts\python.exe -X utf8 -` сравнил пиксели рабочего стола Windows до и после закрытия каждого из четырёх меню. Все четыре были видны сразу после открытия без движения мыши. Обработчик сообщений Qt не зафиксировал `UpdateLayeredWindowIndirect`.
+
+Команда `.\.venv\Scripts\python.exe -m unittest discover` с `QT_QPA_PLATFORM=offscreen` выполнила 204 теста. Прошли 203, один тест нативного окна Windows 11 пропущен. Команда `git -c core.safecrlf=false diff --check` завершилась без ошибок.
+
+<a id="board-menu-shadows-20261125"></a>
+## Тень меню троеточия и масштаба — 25 ноября 2026 года
+
+В Qt для Windows новый тест `tests.test_ui_fixes.UIFixes.test_board_submenus_and_zoom_render_panel_shadow` до правки подтвердил отсутствие полосы тени у всех четырёх меню. После правки команда `.\.venv\Scripts\python.exe -m unittest tests.test_ui_fixes` с `QT_QPA_PLATFORM=windows` прошла все 21 тест. Проверены прозрачность угла окна, пиксели тени, зазоры белых панелей, выравнивание строк и ширина подменю «Файл». Команда `.\.venv\Scripts\python.exe -m unittest tests.test_ui_fixes.UIFixes.test_board_submenus_and_zoom_render_panel_shadow` также прошла с `QT_SCALE_FACTOR=1.25`.
+
+Команда `.\.venv\Scripts\python.exe -m unittest discover` с `QT_QPA_PLATFORM=offscreen` выполнила 204 теста. Прошли 203, один тест нативного окна Windows 11 пропущен. Команда `git -c core.safecrlf=false diff --check` завершилась без ошибок. Ручная визуальная проверка не проводилась.
+
+<a id="alignment-popup-shadow-20261125"></a>
+## Прозрачность и тень подменю выравнивания — 25 ноября 2026 года
+
+Команда `.\.venv\Scripts\python.exe -m unittest tests.test_ui_fixes.UIFixes.test_alignment_center_and_background` с `QT_QPA_PLATFORM=windows` до правки показала непрозрачный угол (альфа 255). После правки тест прошёл при обычном масштабе и при `QT_SCALE_FACTOR=1.25`. Проверены прозрачный угол, белый фон панели, пиксели тени за её границей, совпадение параметров тени с контекстной панелью свойств и центрирование.
+
+Команда `.\.venv\Scripts\python.exe -m unittest discover` с `QT_QPA_PLATFORM=offscreen` выполнила 203 теста. Прошли 202, один тест нативного окна Windows 11 пропущен. Команда `git -c core.safecrlf=false diff --check` завершилась без ошибок. Ручная визуальная проверка не проводилась.
+
+<a id="text-resize-fractional-image-edges-20261125"></a>
 ## Направляющая по дробным границам изображения — 25 ноября 2026 года
 
 Тест `tests.test_gesture_snapping.GestureSnappingTests.test_text_side_resize_paints_each_image_edge_on_first_contact` до исправления подтвердил, что текстовая рамка притягивалась к границам растрового изображения по X = 123,2 и X = 203,3, но список направляющих оставался пустым. Qt округляет ширину текстовой раскладки до шага 1/64 единицы сцены. После исправления тест проверяет пиксели уже отрисованного окна при переходе с левой границы изображения на правую и обратно без захвата изображения. Также проверены исчезновение предыдущей линии, отключение направляющей по Ctrl и её восстановление при неподвижном указателе.

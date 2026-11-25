@@ -215,7 +215,7 @@ class MainWindow(DocumentLifecycle, QMainWindow):
         first = self.board_menu.actions()[0]
         inset = self.board_menu.actionGeometry(first).left()
         point = self.more.mapToGlobal(QPoint(-inset, 0))
-        point.setY(self.header_panel.mapToGlobal(QPoint(0, self.header_panel.height() + 8)).y())
+        point.setY(self.header_panel.mapToGlobal(QPoint(0, self.header_panel.height() + 8 - self.board_menu.shadow_margin)).y())
         self.board_menu.popup(point)
 
     def _build_zoom(self):
@@ -244,7 +244,8 @@ class MainWindow(DocumentLifecycle, QMainWindow):
         self.zoom_menu._prepare_rows()
         self.zoom_menu.ensurePolished()
         size = self.zoom_menu.sizeHint()
-        point = self.zoom_panel.mapToGlobal(QPoint((self.zoom_panel.width() - size.width()) // 2, -size.height() - 8))
+        point = self.zoom_panel.mapToGlobal(QPoint((self.zoom_panel.width() - size.width()) // 2,
+                                                  -size.height() - 8 + self.zoom_menu.shadow_margin))
         self.zoom_menu.popup(point)
 
     def step_zoom(self, direction):

@@ -1,7 +1,9 @@
 """Reusable floating controls for the desktop board."""
+from math import ceil
+
 from PyQt6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QCursor, QPainter, QPainterPath, QPen
-from PyQt6.QtWidgets import (QFrame, QGraphicsDropShadowEffect, QHBoxLayout,
+from PyQt6.QtGui import QColor, QCursor, QPainter, QPainterPath, QPen, QPixmap
+from PyQt6.QtWidgets import (QFrame, QGraphicsDropShadowEffect, QGraphicsScene, QHBoxLayout,
                              QApplication, QDoubleSpinBox, QLabel, QLineEdit, QMenu, QToolButton, QVBoxLayout)
 from .model import MAX_TITLE_LENGTH
 
@@ -90,7 +92,7 @@ class PopupState(QObject):
 
 
 def shadow(widget):
-    effect = QGraphicsDropShadowEffect(widget)
+    effect = QGraphicsDropShadowEffect()
     effect.setBlurRadius(14)
     effect.setOffset(0, 2)
     effect.setColor(QColor(0, 0, 0, 30))
@@ -111,14 +113,45 @@ def floating_panel(parent, name, vertical=False):
 
 
 class BoardMenu(QMenu):
+    shadow_margin = 16
+
     def __init__(self, title='', parent=None):
         super().__init__(title, parent)
         self.centered = False
         self.width_scale = 1.0
+        self._background = QPixmap()
+        self._background_key = None
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint
                             | Qt.WindowType.NoDropShadowWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.aboutToShow.connect(self._prepare_rows)
+
+    def surface_rect(self):
+        margin = self.shadow_margin
+        return self.rect().adjusted(margin, margin, -margin, -margin)
+
+    def _render_background(self):
+        dpr = self.devicePixelRatioF()
+        key = (self.size(), dpr)
+        if key == self._background_key:
+            return self._background
+
+        # Keep the effect off the layered window so its dirty region stays inside the menu.
+        rect = QRectF(self.rect())
+        scene = QGraphicsScene(rect)
+        outline = QPainterPath()
+        outline.addRoundedRect(QRectF(self.surface_rect()).adjusted(.5, .5, -.5, -.5), 14, 14)
+        shadow(scene.addPath(outline, QPen(QColor('#ededeb')), QColor('white')))
+        background = QPixmap(ceil(rect.width() * dpr), ceil(rect.height() * dpr))
+        background.setDevicePixelRatio(dpr)
+        background.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(background)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        scene.render(painter, rect, rect)
+        painter.end()
+        self._background = background
+        self._background_key = key
+        return background
 
     def _prepare_rows(self):
         # QMenu caches native action rectangles independently of sizeHint().
@@ -127,11 +160,12 @@ class BoardMenu(QMenu):
         content = max((metrics.horizontalAdvance(a.text().split('\t')[0].replace('&', ''))
                        + (metrics.horizontalAdvance(a.shortcut().toString()) + 28 if a.shortcut() else 0)
                        for a in self.actions() if a.isVisible()), default=32)
-        self.setStyleSheet('QMenu::item { min-width: %dpx; margin-bottom: 2px; }' % (content + 24))
+        row_style = f'QMenu {{ margin: {self.shadow_margin}px; }} QMenu::item {{ min-width: %dpx; margin-bottom: 2px; }}'
+        self.setStyleSheet(row_style % (content + 24))
         if self.width_scale != 1.0:
-            baseline = super().sizeHint().width()
+            baseline = super().sizeHint().width() - 2 * self.shadow_margin
             reduction = baseline - round(baseline * self.width_scale)
-            self.setStyleSheet('QMenu::item { min-width: %dpx; margin-bottom: 2px; }' % max(0, content + 24 - reduction))
+            self.setStyleSheet(row_style % max(0, content + 24 - reduction))
 
 
     def sizeHint(self):
@@ -142,7 +176,7 @@ class BoardMenu(QMenu):
             label = metrics.horizontalAdvance(action.text().split('\t')[0].replace('&', ''))
             shortcut = metrics.horizontalAdvance(action.shortcut().toString()) if action.shortcut() else 0
             widths.append(label + (shortcut + 28 if shortcut else 0) + 64)
-        return QSize(max(size.width(), max(widths, default=80)), size.height())
+        return QSize(max(size.width(), max(widths, default=80) + 2 * self.shadow_margin), size.height())
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -152,19 +186,18 @@ class BoardMenu(QMenu):
             if action:
                 row = parent.actionGeometry(action)
                 inset = self.actionGeometry(self.actions()[0]).top() if self.actions() else 0
-                target = parent.mapToGlobal(QPoint(parent.width() + 8, row.top() - inset))
+                target = parent.mapToGlobal(QPoint(parent.width() + 8 - parent.shadow_margin - self.shadow_margin,
+                                                   row.top() - inset))
                 parent.update()
                 bounds = self.screen().availableGeometry()
                 if target.x() + self.width() > bounds.right() + 1:
-                    target.setX(parent.x() - self.width() - 8)
+                    target.setX(parent.x() - self.width() - 8 + parent.shadow_margin + self.shadow_margin)
                 self.move(target.x(), max(bounds.top(), min(target.y(), bounds.bottom() - self.height() + 1)))
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QColor('#ededeb'))
-        painter.setBrush(QColor('white'))
-        painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 14, 14)
+        painter.drawPixmap(0, 0, self._render_background())
         painter.setFont(self.font())
         for action in self.actions():
             if not action.isVisible():

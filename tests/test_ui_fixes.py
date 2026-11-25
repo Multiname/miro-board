@@ -4,7 +4,7 @@ from pathlib import Path
 from PyQt6.QtCore import Qt, QPoint, QEvent
 from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QFrame
 from board_app.window import MainWindow
 from board_app.model import ObjectData
 
@@ -63,12 +63,15 @@ class UIFixes(unittest.TestCase):
         self.window._open_board_menu()
         self.app.processEvents()
         menu = self.window.board_menu
-        self.assertGreaterEqual(menu.y() - self.window.header_panel.mapToGlobal(QPoint(0, self.window.header_panel.height())).y(), 8)
+        surface_top = menu.mapToGlobal(menu.surface_rect().topLeft()).y()
+        self.assertGreaterEqual(surface_top - self.window.header_panel.mapToGlobal(QPoint(0, self.window.header_panel.height())).y(), 8)
         self.assertFalse(self.window.more.isDown())
         submenu = self.window.file_menu
         submenu.popup(menu.mapToGlobal(QPoint(menu.width(), 0)))
         self.app.processEvents()
-        self.assertEqual(submenu.x() - (menu.x() + menu.width()), 8)
+        parent_right = menu.mapToGlobal(menu.surface_rect().topRight()).x()
+        child_left = submenu.mapToGlobal(submenu.surface_rect().topLeft()).x()
+        self.assertEqual(child_left - parent_right - 1, 8)
         submenu.hide()
         menu.hide()
 
@@ -80,8 +83,38 @@ class UIFixes(unittest.TestCase):
         center = panel.alignment.mapToGlobal(panel.alignment.rect().center()).x()
         popup = panel.alignment_popup
         self.assertLessEqual(abs(popup.geometry().center().x() - center), 1)
-        self.assertEqual(popup.grab().toImage().pixelColor(5, popup.height() // 2).name(), '#ffffff')
+        image = popup.grab().toImage()
+        self.assertEqual(image.pixelColor(0, 0).alpha(), 0)
+        scale = image.devicePixelRatio()
+        surface = popup.findChild(QFrame, 'alignmentSurface')
+        corner = image.pixelColor(round(surface.x() * scale), round(surface.y() * scale))
+        self.assertLessEqual(corner.alpha(), panel.graphicsEffect().color().alpha())
+        self.assertEqual(image.pixelColor(round((surface.x() + 5) * scale), image.height() // 2).name(), '#ffffff')
+        self.assertGreater(image.pixelColor(image.width() // 2, round((surface.geometry().bottom() + 2) * scale)).alpha(), 0)
+        effect = surface.graphicsEffect()
+        reference = panel.graphicsEffect()
+        self.assertEqual((effect.blurRadius(), effect.offset(), effect.color()),
+                         (reference.blurRadius(), reference.offset(), reference.color()))
         popup.hide()
+
+    def test_board_submenus_and_zoom_render_panel_shadow(self):
+        w = self.window
+        for menu, open_menu in (
+            (w.board_menu, w._open_board_menu),
+            (w.file_menu, lambda: w.file_menu.popup(QPoint(300, 100))),
+            (w.view_menu, lambda: w.view_menu.popup(QPoint(300, 100))),
+            (w.zoom_menu, w._open_zoom_menu),
+        ):
+            with self.subTest(menu=menu.title() or menu.actions()[0].text()):
+                open_menu()
+                self.app.processEvents()
+                # A top-level effect expands the Windows layered-window update region.
+                self.assertIsNone(menu.graphicsEffect())
+                image = menu.grab().toImage()
+                self.assertEqual(image.pixelColor(0, 0).alpha(), 0)
+                shadow = image.pixelColor(image.width() // 2, image.height() - round(10 * image.devicePixelRatio()))
+                self.assertTrue(0 < shadow.alpha() <= w.properties.graphicsEffect().color().alpha(), shadow.getRgb())
+                menu.hide()
 
     def test_physical_ctrl_s(self):
         from PyQt6.QtTest import QSignalSpy
@@ -147,7 +180,7 @@ class UIFixes(unittest.TestCase):
         panel_top = w.zoom_panel.mapToGlobal(QPoint()).y()
         panel_center = w.zoom_panel.mapToGlobal(w.zoom_panel.rect().center()).x()
         self.assertLessEqual(abs(menu.geometry().center().x() - panel_center), 1)
-        self.assertEqual(panel_top - (menu.y() + menu.height()), 8)
+        self.assertEqual(panel_top - menu.mapToGlobal(menu.surface_rect().bottomLeft()).y() - 1, 8)
         self.assertTrue(menu.centered)
         for action in menu.actions():
             self.assertGreaterEqual(menu.actionGeometry(action).width() - 24, menu.fontMetrics().horizontalAdvance(action.text()))
@@ -224,12 +257,12 @@ class UIFixes(unittest.TestCase):
         menu.width_scale = 1.0
         menu.popup(QPoint(200, 100))
         self.app.processEvents()
-        baseline = menu.width()
+        baseline = menu.surface_rect().width()
         menu.hide()
         menu.width_scale = .75
         menu.popup(QPoint(200, 100))
         self.app.processEvents()
-        self.assertLessEqual(abs(menu.width() - round(baseline * .75)), 1)
+        self.assertLessEqual(abs(menu.surface_rect().width() - round(baseline * .75)), 1)
         for action in menu.actions():
             row = menu.actionGeometry(action)
             needed = menu.fontMetrics().horizontalAdvance(action.text()) + menu.fontMetrics().horizontalAdvance(action.shortcut().toString()) + 52

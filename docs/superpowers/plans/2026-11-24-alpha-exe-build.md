@@ -54,3 +54,7 @@
 - [x] Update the current design spec to describe the packaged option and version identity without changing application behavior.
 - [x] Install the packaging dependency if available, run the builder, and record the exact command, result, artifact path, and any smoke-check limits in the current verification entry.
 - [x] Inspect the built executable's file version metadata and check the final diff for whitespace errors.
+
+## Уточнение от 25 ноября 2026 года
+
+Текущая версия Windows-сборки — `1.0.0-beta`. Актуальное имя EXE и порядок сборки указаны в [спецификации](../specs/2026-11-19-local-board-design.md#проверка).

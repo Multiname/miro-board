@@ -5,6 +5,7 @@
 - [Актуальная проверка](#current-verification)
 - История проверок
   - 25.11.2026
+    - [Первое отображение меню в Windows](#first-menu-show-20261125)
     - [Тень меню троеточия и масштаба](#board-menu-shadows-20261125)
     - [Прозрачность и тень подменю выравнивания](#alignment-popup-shadow-20261125)
     - [Направляющая по дробным границам изображения](#text-resize-fractional-image-edges-20261125)
@@ -74,6 +75,16 @@
     - [Первая версия доски](#архив-проверка-первой-версии-от-19-ноября-2026-года)
 
 <a id="current-verification"></a>
+
+## Windows EXE 1.0.0-beta — 25 ноября 2026 года
+
+- `.\.venv\Scripts\python.exe toolsuild_windows.py` завершилась с кодом 0. PyInstaller 6.22.3 на Python 3.14.6 создал `dist/LocalBoard-1.0.0-beta.exe` (38 130 433 байта).
+- `(Get-Item dist/LocalBoard-1.0.0-beta.exe).VersionInfo` показала `FileVersion` и `ProductVersion` со значением `1.0.0-beta`, числовую версию файла `1.0.0.0` и установленный флаг предварительного выпуска. `.\.venv\Scripts\pyi-archive_viewer.exe -l dist/LocalBoard-1.0.0-beta.exe` подтвердила наличие иконки и русской таблицы переводов Qt.
+- `$env:QT_QPA_PLATFORM='offscreen'` и `.\.venv\Scripts\python.exe -m unittest discover` — 203 теста прошли, один пропущен.
+- `Start-Process -FilePath (Get-Item dist/LocalBoard-1.0.0-beta.exe).FullName -PassThru` вне песочницы открыл главное окно доски. После `CloseMainWindow()` процесс завершился с кодом 0. В песочнице появлялось сообщение «Не удалось открыть доску». Действия внутри упакованной программы вручную не проверялись.
+- `git diff --check` — без ошибок.
+
+<a id="first-menu-show-20261125"></a>
 ## Первое отображение меню в Windows — 25 ноября 2026 года
 
 До исправления замер `QGraphicsDropShadowEffect.boundingRectFor` для окна меню 148×128 вернул прямоугольник 176×156 со смещением (−14, −12). Он совпал с областью обновления из сообщения `UpdateLayeredWindowIndirect`. Расширенный тест `tests.test_ui_fixes.UIFixes.test_board_submenus_and_zoom_render_panel_shadow` выявил эффект на окне каждого из четырёх меню. После исправления тест проверяет, что эффект не расширяет область обновления окна, а углы и пиксели тени сохраняются.

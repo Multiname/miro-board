@@ -1,0 +1,302 @@
+# Цель
+- Обнаружить и устранить ошибки и провести полишинг всего приложения перед выпуском версии 1.0.0
+# Объем
+1. Панель инструментов
+    - [Smoke](tools-panel/smoke.md)
+    - [Серый фон в разных состояниях кнопок](tools-panel/gray-background.md)
+    - [Панели инструментов и истории целиком видны при уменьшении высоты окна](tools-panel/short-window.md)
+    - Выделение
+        - [Выбор инструмента](tools-panel/select-tool.md)
+        - [Esc](tools-panel/select-escape.md)
+    - Текст
+        - [Выбор инструмента](tools-panel/text-tool.md)
+        - Размер
+            - [Поле ввода](tools-panel/text-size-input.md)
+            - [Стрелки](tools-panel/text-size-arrows.md)
+        - [Стиль](tools-panel/text-style.md)
+        - [Выравнивание](tools-panel/text-alignment.md)
+        - [Выбор цвета](tools-panel/text-color.md)
+    - Кисть и хайлайтер
+        - Выбор инструмента
+            - [Кисть](tools-panel/brush-tool.md) 
+            - [Хайлайтер](tools-panel/highlighter-tool.md)
+        - Размер
+            - [Поле ввода](tools-panel/stroke-size-input.md)
+            - [Стрелки](tools-panel/stroke-size-arrows.md)
+        - [Выбор цвета](tools-panel/stroke-color.md)
+    - Ластик, выбор инструмента
+        - [Курсор ластика над холстом и обычный указатель над панелью](tools-panel/eraser-cursor.md)
+    - [Изображение, выбор инструмента](tools-panel/image-tool.md)
+    - Отмена и восстановление
+        - [Последовательная отмена](tools-panel/undo-sequence.md)
+        - [Последовательное восстановление](tools-panel/redo-sequence.md)
+        - [Отмена недоступна](tools-panel/undo-disabled.md)
+        - [Восстановление недоступно](tools-panel/redo-disabled.md)
+        - [Новое действие после отмены сбрасывает ветку повтора, действие без изменений сохраняет её](tools-panel/redo-branch.md)
+        - [Один шаг для жеста кисти или ластика, перемещения выделения и изменения размера](tools-panel/gesture-history.md)
+        - [Кнопки и хоткеи используют локальную историю во время ввода текста и историю доски после завершения ввода](tools-panel/text-local-history.md)
+2. Контекстная панель
+    - Удаление цвета
+        - [Удаление образца ПКМ сохраняет цвет уже оформленных объектов](context-panel/remove-color.md)
+    - Добавление цвета
+        - [Новый через выбор оттенка, насыщенности и яркости](context-panel/add-color-hsv.md)
+        - [Новый через корректный HEX, обработка неполного или недопустимого HEX](context-panel/add-color-hex.md)
+        - [Повторное добавление существующего цвета](context-panel/duplicate-color.md)
+        - [Закрытие через Esc без добавления цвета](context-panel/cancel-color.md)
+    - [Отсутствие цветов](context-panel/empty-palette.md)
+    - [Максимальное количество цветов](context-panel/palette-capacity.md)
+    - [Выделение объекта + выбор инструмента](context-panel/selection-switch-tool.md)
+    - [Сохранение позиции после редактирования](context-panel/position-after-formatting.md)
+    - [Обновление позиции после перемещения](context-panel/position-after-move.md)
+    - [Позиция, когда объект за пределами экрана](context-panel/offscreen-object-position.md)
+    - Множественный выбор
+        - [Вид](context-panel/multiple-selection-layout.md)
+        - [Однотипное и смешанное выделение, одинаковые и разные значения свойств](context-panel/multiple-selection-values.md)
+        - [Изменение доступного свойства и отмена для всего выделения за один шаг](context-panel/multiple-selection-property-undo.md)
+    - Числовые поля
+        - Границы диапозона
+            - [Текст](context-panel/text-size-limits.md)
+            - [Штрихи](context-panel/stroke-width-limits.md)
+        - [Обработка пустого или недопустимого ввода](context-panel/invalid-number-input.md)
+        - [Enter применяет значение, Esc отменяет ввод, после стрелок фокус возвращается](context-panel/number-commit-cancel-focus.md)
+    - [Положение панели при зуме, у краёв окна и после завершения перемещения холста](context-panel/position-after-zoom-and-pan.md)
+3. Изображения
+    - [Smoke](images/smoke.md)
+    - Добавление
+        - [Импорт поддерживаемого растра, в том числе с прозрачностью и кириллицей в пути](images/import-raster.md)
+    - [Перемещение](images/move.md)
+    - [Удаление](images/delete.md)
+    - Изменение размера
+        - [Все четыре угла, сохранение пропорций и неподвижность противоположного угла](images/resize-corners.md)
+        - [Минимальный размер и границы координат доски](images/resize-limits.md)
+    - Выравнивание
+        - Положение
+            - [По сетке](images/move-snap-grid.md)
+            - По объекту
+                - [Граница](images/move-snap-edge.md)
+                - [Центры](images/move-snap-center.md)
+                - [Промежуток](images/move-snap-gap.md)
+            - [Shift](images/move-shift.md)
+            - [Ctrl](images/move-ctrl.md)
+        - Изменение размера
+            - [По сетке](images/resize-snap-grid.md)
+            - По объекту
+                - [Граница](images/resize-snap-edge.md)
+                - [Центры](images/resize-snap-center.md)
+                - [Промежуток](images/resize-snap-gap.md)
+            - [Ctrl](images/resize-ctrl.md)
+    - Перемещение по слоям
+        - [Передний план](images/front-layer.md)
+        - [Задний план](images/back-layer.md)
+    - FPS при большом количестве изображений
+        - [Перемещение холста](images/fps-pan.md)
+        - [Инерция](images/fps-inertia.md)
+    - [Вставка из буфера](images/paste-external-image.md)
+    - [Копирование изображений на доске](images/copy-board-image.md)
+4. Штрихи
+    - [Smoke](strokes/smoke.md)
+    - Добавление
+        - [Одиночный щелчок и непрерывная линия кистью и хайлайтером](strokes/create-dot-and-line.md)
+        - [Непрозрачность кисти, полупрозрачность хайлайтера и перекрытие штрихов](strokes/opacity-and-overlap.md)
+        - [Диаметр курсора при разных масштабах, переход указателя между холстом и панелью](strokes/zoomed-stroke-cursor.md)
+        - [Независимые цвет и толщина кисти и хайлайтера](strokes/independent-tool-settings.md)
+    - [Перемещение](strokes/move.md)
+    - [Удаление](strokes/delete.md)
+    - Изменение типа
+        - [С кисти на хайлайтер](strokes/change-brush-to-highlighter.md)
+        - [С хайлайтера на кисть](strokes/change-highlighter-to-brush.md)
+    - Изменение размера
+        - [Панель ввода](strokes/width-input.md)
+        - [Стрелки](strokes/width-arrows.md)
+    - [Изменение цвета](strokes/change-color.md)
+    - Выравнивание
+        - [По сетке](strokes/move-snap-grid.md)
+        - По объекту
+            - [Граница](strokes/move-snap-edge.md)
+            - [Центры](strokes/move-snap-center.md)
+            - [Промежуток](strokes/move-snap-gap.md)
+        - [Shift](strokes/move-shift.md)
+        - [Ctrl](strokes/move-ctrl.md)
+    - Перемещение по слоям
+        - [Передний план](strokes/front-layer.md)
+        - [Задний план](strokes/back-layer.md)
+    - FPS при большом количестве штрихов
+        - [Перемещение холста](strokes/fps-pan.md)
+        - [Инерция](strokes/fps-inertia.md)
+    - [Копирование штрихов на доске](strokes/copy-board-stroke.md)
+    - Кэширование
+        - [Нарисованные, вставленные и открытые из файла штрихи](strokes/cache-stroke-sources.md)
+    - Ластик
+        - [Удаление одного и нескольких штрихов за жест](strokes/erase-single-and-multiple.md)
+        - [Проход по пустой части рамки штриха и по тексту или изображению](strokes/erase-empty-bounds-and-other-objects.md)
+5. Текст
+    - [Smoke](text/smoke.md)
+    - Добавление
+        - [Ввод кириллицы, нескольких строк и длинного слова, отмена пустой надписи](text/multiline-and-empty.md)
+        - [Возврат к выделению после создания и завершение ввода щелчком вне текста](text/return-to-selection.md)
+    - Редактирование существующего текста
+        - [Двойной щелчок по объекту и одиночный щелчок по уже выделенному тексту](text/enter-editor.md)
+        - [Перетаскивание объекта до входа в редактор, выделение символов внутри редактора](text/drag-versus-character-selection.md)
+        - [Delete, Ctrl+A, Ctrl+C/V и отмена/повтор внутри редактора](text/editor-shortcuts.md)
+    - [Перемещение](text/move.md)
+    - [Удаление](text/delete.md)
+    - Изменение размера текста
+        - [Панель ввода](text/font-size-field.md)
+        - [Стрелки](text/font-size-arrows.md)
+    - Стиль
+        - [Обычный, полужирный, курсив и сочетание полужирного с курсивом](text/font-styles.md)
+    - Выравнивание текста
+        - [По левому краю, по центру и по правому краю на строках разной длины](text/paragraph-alignment.md)
+    - [Изменение цвета](text/change-color.md)
+    - Изменение размера
+        - [Боковые маркеры меняют ширину, угловые — ширину и высоту без изменения шрифта](text/resize-handles.md)
+        - [Перенос по словам и по буквам внутри длинного слова](text/word-wrapping.md)
+        - [Автоматический рост высоты, чтобы текст оставался видимым](text/auto-grow-height.md)
+        - [Двойной щелчок по боковому маркеру подгоняет ширину без изменения переносов](text/fit-width.md)
+        - [Двойной щелчок по угловому маркеру подгоняет высоту и ширину, действие можно отменить](text/fit-width-and-height.md)
+    - Выравнивание
+        - Положение
+            - [По сетке](text/move-snap-grid.md)
+            - По объекту
+                - [Граница](text/move-snap-edge.md)
+                - [Центры](text/move-snap-centers.md)
+                - [Промежуток](text/move-snap-gap.md)
+            - [Shift](text/move-shift.md)
+            - [Ctrl](text/move-ctrl.md)
+        - Изменение размера
+            - [По сетке](text/resize-snap-grid.md)
+            - По объекту
+                - [Граница](text/resize-snap-edge.md)
+                - [Центры](text/resize-snap-centers.md)
+                - [Промежуток](text/resize-snap-gap.md)
+            - [Ctrl](text/resize-ctrl.md)
+    - Перемещение по слоям
+        - [Передний план](text/bring-to-front.md)
+        - [Задний план](text/send-to-back.md)
+    - FPS при большом количестве текста
+        - [Перемещение холста](text/pan-fps.md)
+        - [Инерция](text/inertia-fps.md)
+    - [Вставка из буфера](text/paste-external-text.md)
+    - [Копирование текста на доске](text/copy-text-object.md)
+6. Управление объектами
+    - Выделение
+        - [Щелчок по объекту, выбор верхнего объекта при наложении, щелчок по пустому холсту](object-management/select-top-object.md)
+        - [Рамка выделения, в том числе свёрнутая до отпускания мыши](object-management/marquee-and-collapse.md)
+        - [Добавление и исключение через Shift, Ctrl+A с объектами за пределами вида](object-management/shift-and-select-all.md)
+        - [Синяя рамка и маркеры по типу объекта, попадание в пустую область рамки штриха](object-management/selection-borders.md)
+    - Множественное выделение, включая текст, изображения и штрихи вместе
+        - [Перемещение и привязка по общей рамке, исключение перемещаемых объектов из целей привязки](object-management/group-move-and-snap.md)
+        - [Удаление через Delete и восстановление за один шаг](object-management/group-delete-and-undo.md)
+        - [Копирование и вставка с сохранением взаимного положения и порядка слоёв](object-management/group-copy-layer-order.md)
+    - Буфер обмена
+        - [Вставка в центр видимой области при смещении и зуме, независимое редактирование копий](object-management/paste-view-center.md)
+        - [Отмена вставки, пустой буфер и копирование без выделения](object-management/clipboard-empty-and-undo.md)
+    - Привязки
+        - [Shift фиксирует ось, Ctrl временно отключает привязки, отпускание восстанавливает обычное поведение](object-management/live-shift-and-ctrl.md)
+        - [Направляющие появляются при совпадении и исчезают после жеста](object-management/guides-during-gesture.md)
+        - [Отключение привязок по отдельности, конкуренция сетки и объектов](object-management/independent-snap-and-priority.md)
+7. Панель зума
+    - [Smoke](zoom-panel/smoke.md)
+    - [Изменение колесиком](zoom-panel/mouse-wheel.md)
+    - [Изменение через минус и плюс](zoom-panel/plus-and-minus.md)
+    - Пресеты
+        - [Выбор всех значений и актуальная подпись текущего масштаба](zoom-panel/all-presets.md)
+    - [Границы 10% и 800%, недоступность соответствующей кнопки на границе](zoom-panel/zoom-limits.md)
+    - [Колесо сохраняет точку под указателем, кнопки и пресеты — центр вида](zoom-panel/zoom-anchor.md)
+    - [Переход к ближайшей отсечке с промежуточного масштаба](zoom-panel/nearest-stop.md)
+8. Сетка
+    - Вид сетки в соответствии с масштабом
+        - [Плавное появление и исчезновение делений около 97,3%, 220% и 430%](grid/grid-contrast-thresholds.md)
+        - [Привязка к видимым делениям, в том числе бледным, и отсутствие привязки к скрытым](grid/visible-grid-snapping.md)
+    - [FPS на разных масштабах](grid/fps-by-zoom.md)
+9. Перемещение холста
+    - Границы перемещения
+        - [С объектами](canvas-panning/limits-with-objects.md)
+        - [Пустой холст](canvas-panning/limits-empty-canvas.md)
+    - Инерция
+        - [Обычная](canvas-panning/ordinary-inertia.md)
+        - [Скольжение вдоль края и остановка в углу](canvas-panning/edge-and-corner-inertia.md)
+        - [Отпускание после паузы, прерывание новым нажатием и изменением масштаба](canvas-panning/pause-and-interrupt-inertia.md)
+    - [Положение панелей при движении и возвращение контекстной панели после остановки](canvas-panning/pan-and-panels.md)
+    - [Плавность сетки, объектов и указателей при масштабе Windows 100%, 125% и 150%](canvas-panning/pan-at-windows-scaling.md)
+10. Панель настроек
+    - [Smoke](settings-panel/smoke.md)
+    - Название
+        - [Пустая строка, пробелы, 100 и более 100 символов](settings-panel/title-length.md)
+        - [Кириллица, цифры, спецсимволы, вставка текста с переносами строк](settings-panel/title-characters.md)
+        - [Enter и потеря фокуса подтверждают, Esc отменяет, сохранение учитывает текущий ввод](settings-panel/title-commit-cancel-save.md)
+        - [Отмена и восстановление](settings-panel/title-undo-redo.md)
+    - Троеточие
+        - [Серый фон](settings-panel/more-button-background.md)
+        - [Открытие меню](settings-panel/open-board-menu.md)
+    - Меню
+        - [Серый фон](settings-panel/menu-row-background.md)
+        - ["Файл", открытие подменю](settings-panel/open-file-submenu.md)
+        - ["Вид", открытие подменю](settings-panel/open-view-submenu.md)
+    - Подменю 
+        - [Серый фон](settings-panel/submenu-row-background.md)
+        - [Новая](settings-panel/new-board.md)
+        - [Открыть](settings-panel/open-board.md)
+        - [Сохранить](settings-panel/save-board.md)
+        - [Сохранить как](settings-panel/save-board-as.md)
+        - [Показывать сетку](settings-panel/show-grid.md)
+        - [Привязка к сетке](settings-panel/snap-to-grid.md)
+        - [Привязка к объектам](settings-panel/snap-to-objects.md)
+        - Вернуть фокус в центр холста
+            - [Доска с разнесёнными объектами и пустая доска, текущий масштаб сохраняется](settings-panel/center-canvas.md)
+        - [Сетка и обе привязки переключаются независимо, активные пункты отмечены галочками](settings-panel/independent-view-settings.md)
+    - [Закрытие меню выбором пункта, Esc и щелчком вне меню, отсутствие обрезанных подписей](settings-panel/close-menu-and-labels.md)
+11. Хоткеи
+    - [Ctrl + A](shortcuts/select-all.md)
+    - [Ctrl + Z](shortcuts/undo.md)
+    - [Shift + Ctrl + Z](shortcuts/redo.md)
+    - [Ctrl + C, Ctrl + V](shortcuts/copy-paste.md)
+    - [V, T, B, H, E, I, Esc и Delete](shortcuts/tools-escape-delete.md)
+    - [Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S](shortcuts/file-shortcuts.md)
+    - [Русская и английская раскладки для команд по физическим клавишам](shortcuts/physical-keys.md)
+    - [Обычный ввод и локальные команды в тексте, названии, числовых полях и HEX](shortcuts/editor-focus.md)
+    - [D включает и выключает диагностику, удержание не переключает режим повторно](shortcuts/diagnostics-key.md)
+12. Работа с несколькими досками
+    - [Отдельное хранение объектов на разных досках](multiple-boards/isolated-objects.md)
+    - [Сохранение настроек текста, кисти и хайлайтера с каждой доской, стандартные значения у новой доски](multiple-boards/per-board-tool-settings.md)
+    - [Глобальная палитра сохраняется при смене доски и перезапуске](multiple-boards/global-palette.md)
+    - [Открытие другой доски сбрасывает историю предыдущей и центрирует содержимое](multiple-boards/open-resets-history-and-centers.md)
+13. Подсказки
+    - [Панель инструментов](tooltips/tools-panel.md)
+    - [Панель настроек](tooltips/settings-panel.md)
+    - [Панель зума](tooltips/zoom-panel.md)
+    - [Контекстное меню](tooltips/context-properties.md)
+    - [Задержка показа, подписи и хоткеи, исчезновение при уходе указателя](tooltips/timing-labels-hotkeys.md)
+14. Файлы досок
+    - Сохранение
+        - [Первое сохранение новой доски и повторное сохранение в тот же файл](board-files/first-and-repeat-save.md)
+        - [«Сохранить как» переключает текущий путь, предыдущий файл сохраняется](board-files/save-as-preserves-original.md)
+    - Закрытие и повторное открытие сохранённой доски с текстом, изображениями и штрихами
+        - [Сохраняются название, настройки инструментов, координаты, размеры, оформление и порядок слоёв](board-files/round-trip-board-content.md)
+        - [Заголовок показывает имя текущего файла и расширение, переименование доски сохраняется внутри файла](board-files/filename-and-board-title.md)
+    - [Звёздочка после изменений названия и объектов, исчезновение после сохранения или отмены до сохранённого состояния](board-files/dirty-marker.md)
+    - Новая доска и открытие при несохранённых изменениях
+        - [Сохранить, не сохранять и отменить переход](board-files/replace-dirty-choices.md)
+        - [Отмена диалога или ошибка сохранения оставляет текущую доску открытой](board-files/failed-save-prevents-switch.md)
+15. Автосохранение и восстановление
+    - Перезапуск после паузы с несохранёнными правками новой и открытой доски
+        - [Восстанавливаются объекты, название, настройки, путь исходного файла и звёздочка, история начинается заново](autosave-recovery/restore-state-and-reset-history.md)
+        - [Исходный файл остаётся в состоянии последнего явного сохранения](autosave-recovery/source-file-unchanged.md)
+    - [Восстановление текста после паузы прямо во время ввода](autosave-recovery/recover-active-text-editor.md)
+    - [Изменение только настроек инструментов сохраняется без звёздочки и шага истории](autosave-recovery/tools-only-autosave.md)
+    - [Второй запуск при уже открытом приложении сохраняет активную сессию первого экземпляра](autosave-recovery/second-instance-keeps-session.md)
+
+# Подход
+- Black box
+- Динамическое тестирование
+- Smoke и функциональное тестирование фич
+- Нефункциональное тестирование интерфейса фич
+- Нагрузочное тестирование объектов холста
+# Окружение
+- Версия 1.0.0-alpha
+- Windows 11
+- Экран 2560x1440 180 Гц
+# Сроки
+- 24.11.2026
+# Критерии завершения
+- Были изучены все тест кейсы

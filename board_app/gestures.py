@@ -92,24 +92,12 @@ class Gesture:
         elif self.mode == "eraser":
             self.erase(point)
         elif self.mode == "resize":
-            self.item.resize_from_corner(self.corner, point + self.offset, self.original)
+            pointer = point + self.offset
+            self.item.resize_from_corner(self.corner, pointer, self.original)
             guides = []
-            if isinstance(self.item, ImageItem) and not modifiers & Qt.KeyboardModifier.ControlModifier and pixel != self.pixel:
-                bounds = self.item.sceneBoundingRect()
-                sides = self.item.CORNERS[self.corner]
-                span = max(bounds.width(), bounds.height())
-                limits = tuple(limit / span - 1 for limit in self.item.resize_span_limits(self.corner, self.original))
-                result = self.snap_index.snap_resize(bounds, sides, self.view.zoom,
-                    self.view.grid_snap and self.view.grid_visible, self.view.object_snap,
-                    self.view.grid_step, limits)
-                edge = QPointF(bounds.right() if sides[0] else bounds.left(),
-                               bounds.bottom() if sides[1] else bounds.top())
-                self.item.resize_from_corner(self.corner, edge + QPointF(result.dx, result.dy), self.original)
-                actual = self.item.sceneBoundingRect()
-                final_edge = QPointF(actual.right() if sides[0] else actual.left(),
-                                    actual.bottom() if sides[1] else actual.top())
-                if (final_edge - edge - QPointF(result.dx, result.dy)).manhattanLength() < 1e-6:
-                    guides = result.guides
+            if not modifiers & Qt.KeyboardModifier.ControlModifier and pixel != self.pixel:
+                guides = (self.snap_text_resize(pointer) if isinstance(self.item, TextItem)
+                          else self.snap_image_resize())
             self.view.set_guides(guides)
         elif self.mode == "marquee":
             rect = QRect(self.pixel, pixel).normalized()
@@ -120,6 +108,56 @@ class Gesture:
             for i in self.scene.by_id.values():
                 i.setSelected(i in self.initial or i in hits)
         self.last = point
+
+    def snap_text_resize(self, pointer):
+        view = self.view
+        grid_step = view.grid_step if view.grid_visible and view.grid_snap else None
+        if grid_step is None and not view.object_snap:
+            return []
+        candidates = []
+        # Resolve the width first because wrapping can change the minimum height.
+        for axis, side in enumerate(self.item.CORNERS[self.corner]):
+            if side == .5:
+                continue
+            bounds = self.item.sceneBoundingRect()
+            candidate = self.snap_index.snap_resize_edge(
+                bounds, axis, side, view.zoom, grid_step, view.object_snap,
+                self.item.resize_size_limits(self.corner, axis),
+            )
+            edge = (bounds.left(), bounds.right()) if axis == 0 else (bounds.top(), bounds.bottom())
+            target = edge[side] + candidate.delta
+            if candidate.delta:
+                if axis == 0:
+                    pointer.setX(target)
+                else:
+                    pointer.setY(target)
+                self.item.resize_from_corner(self.corner, pointer, self.original)
+            candidates.append((axis, side, target, candidate))
+        final = self.item.sceneBoundingRect()
+        edges = ((final.left(), final.right()), (final.top(), final.bottom()))
+        # Qt's text layout stores widths in 26.6 fixed point. The rendered
+        # horizontal edge can differ from the requested width by one step.
+        edge_tolerance = (1 / 64 + 1e-6, 1e-6)
+        return [guide for axis, side, target, candidate in candidates
+                if abs(edges[axis][side] - target) < edge_tolerance[axis]
+                for guide in candidate.resize_guides(final, axis)]
+
+    def snap_image_resize(self):
+        bounds = self.item.sceneBoundingRect()
+        sides = self.item.CORNERS[self.corner]
+        span = max(bounds.width(), bounds.height())
+        limits = tuple(limit / span - 1 for limit in self.item.resize_span_limits(self.corner, self.original))
+        result = self.snap_index.snap_resize(bounds, sides, self.view.zoom,
+            self.view.grid_snap and self.view.grid_visible, self.view.object_snap,
+            self.view.grid_step, limits)
+        edge = QPointF(bounds.right() if sides[0] else bounds.left(),
+                       bounds.bottom() if sides[1] else bounds.top())
+        target = edge + QPointF(result.dx, result.dy)
+        self.item.resize_from_corner(self.corner, target, self.original)
+        actual = self.item.sceneBoundingRect()
+        final_edge = QPointF(actual.right() if sides[0] else actual.left(),
+                             actual.bottom() if sides[1] else actual.top())
+        return result.guides if (final_edge - target).manhattanLength() < 1e-6 else []
 
     def move(self, delta, modifiers=Qt.KeyboardModifier.NoModifier):
         view = self.view

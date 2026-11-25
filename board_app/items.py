@@ -152,6 +152,17 @@ class TextItem(ResizeHandles, QGraphicsTextItem):
                     max(-MAX_BOARD_NUMBER, min(MAX_BOARD_NUMBER, y)))
         self.update()
 
+    def resize_size_limits(self, corner, axis):
+        """Size range for snapping a text frame without clipping its contents."""
+        side = self.CORNERS[corner][axis]
+        minimum = 16 if axis == 0 else max(16, super().boundingRect().height())
+        maximum = MAX_BOARD_NUMBER
+        if not side:
+            bounds = self.sceneBoundingRect()
+            fixed = bounds.right() if axis == 0 else bounds.bottom()
+            maximum = min(maximum, fixed + MAX_BOARD_NUMBER)
+        return minimum, maximum
+
     @property
     def editing(self) -> bool:
         return self.textInteractionFlags() == Qt.TextInteractionFlag.TextEditorInteraction

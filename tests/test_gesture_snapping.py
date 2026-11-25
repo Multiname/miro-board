@@ -140,6 +140,136 @@ class GestureSnappingTests(unittest.TestCase):
         QTest.mouseMove(self.target, start + QPoint(35, 20))
         self.assertEqual(self.item.pos(), QPointF(38, 27))
 
+    def test_drag_snaps_right_and_bottom_edges_of_each_object_and_group(self):
+        for kind in ('image', 'text', 'stroke', 'group'):
+            with self.subTest(kind=kind):
+                data = BoardDocument.from_dict(board_data()).objects
+                image = replace(data[2], x=0, y=0, payload=dict(data[2].payload, width=51, height=33))
+                label = replace(data[0], x=3, y=7, payload=dict(data[0].payload, width=71, height=73))
+                stroke = replace(data[1], x=0, y=0, payload=dict(data[1].payload, points=[[0, 0], [51, 37]]))
+                objects = {'image': [image], 'text': [label], 'stroke': [stroke], 'group': [image, label]}[kind]
+                self.view.scene().set_document(BoardDocument(objects))
+                items = list(self.view.scene().by_id.values())
+                for item in items:
+                    item.setSelected(True)
+                bounds = items[0].sceneBoundingRect().united(items[-1].sceneBoundingRect())
+                start = self.begin(items[0].sceneBoundingRect().center())
+                delta = QPoint(round(100 - bounds.right()) - 1, round(120 - bounds.bottom()) - 1)
+                QTest.mouseMove(self.target, start + delta)
+                moved = items[0].sceneBoundingRect().united(items[-1].sceneBoundingRect())
+                self.assertAlmostEqual(moved.right(), 100)
+                self.assertAlmostEqual(moved.bottom(), 120)
+                QTest.keyPress(self.view, Qt.Key.Key_Control)
+                try:
+                    self.assertEqual(items[-1].pos(), QPointF(objects[-1].x, objects[-1].y) + QPointF(delta))
+                finally:
+                    QTest.keyRelease(self.view, Qt.Key.Key_Control)
+                    self.view.finish_interaction()
+
+    def test_text_corner_resize_snaps_both_axes_to_grid(self):
+        base = BoardDocument.from_dict(board_data()).objects[0]
+        data = replace(base, x=3, y=7, payload=dict(base.payload, text='text', width=77, height=73))
+        for x, y in ((0, 0), (1, 0), (0, 1), (1, 1)):
+            with self.subTest(x=x, y=y):
+                self.view.scene().set_document(BoardDocument([data]))
+                label = self.view.scene().by_id[data.id]
+                label.setSelected(True)
+                initial = label.sceneBoundingRect()
+                self.begin(initial.topLeft() + QPointF(x * initial.width(), y * initial.height()))
+                target = QPointF(120 if x else -40, 140 if y else -60)
+                raw = target + QPointF(3, -2)
+                QTest.mouseMove(self.target, self.view.mapFromScene(raw))
+                for control, expected in ((False, target), (True, raw), (False, target)):
+                    (QTest.keyPress if control else QTest.keyRelease)(self.view, Qt.Key.Key_Control)
+                    actual = label.sceneBoundingRect()
+                    self.assertEqual(actual.topLeft() + QPointF(x * actual.width(), y * actual.height()), expected)
+                    self.assertEqual(actual.topLeft() + QPointF((1-x) * actual.width(), (1-y) * actual.height()),
+                                     initial.topLeft() + QPointF((1-x) * initial.width(), (1-y) * initial.height()))
+                self.view.finish_interaction()
+
+    def test_text_side_resize_aligns_with_separated_object_and_ctrl_hides_guide(self):
+        self.view.grid_snap = False
+        self.view.object_snap = True
+        self.item.setPos(123, 200)
+        base = BoardDocument.from_dict(board_data()).objects[0]
+        label = self.view.scene().insert(replace(base, x=0, y=0, payload=dict(
+            base.payload, text='text', width=80, height=100)))
+        self.view.scene().clearSelection()
+        label.setSelected(True)
+        start = self.begin(QPointF(80, 50))
+        QTest.mouseMove(self.target, start + QPoint(40, 27))
+        self.assertEqual(label.sceneBoundingRect().right(), 123)
+        self.assertEqual(label.sceneBoundingRect().bottom(), 100)
+        self.assertTrue(self.view.guides)
+        QTest.keyPress(self.view, Qt.Key.Key_Control)
+        try:
+            self.assertEqual(label.sceneBoundingRect().right(), 120)
+            self.assertEqual(self.view.guides, [])
+        finally:
+            QTest.keyRelease(self.view, Qt.Key.Key_Control)
+        self.assertEqual(label.sceneBoundingRect().right(), 123)
+
+    def test_text_corner_shows_object_guide_with_grid_enabled(self):
+        self.view.object_snap = True
+        base = BoardDocument.from_dict(board_data()).objects[0]
+        moving = replace(base, x=0, y=0, payload=dict(base.payload, text='Text', width=80, height=100))
+        neighbor = replace(base, id=self.data.id, x=43, y=200, payload=moving.payload)
+        self.view.scene().set_document(BoardDocument([moving, neighbor]))
+        label = self.view.scene().by_id[moving.id]
+        label.setSelected(True)
+        start = self.begin(QPointF(80, 100))
+        QTest.mouseMove(self.target, start + QPoint(40, 20))
+        self.assertEqual(label.sceneBoundingRect().bottomRight(), QPointF(123, 120))
+        pixel = self.view.mapFromScene(QPointF(123, 160))
+
+        def guide_visible():
+            viewport = self.target.grab()
+            color = viewport.toImage().pixelColor(pixel * viewport.devicePixelRatio())
+            return color.blue() > color.red() > color.green()
+
+        self.assertTrue(guide_visible())
+        QTest.keyPress(self.view, Qt.Key.Key_Control)
+        try:
+            self.assertEqual(label.sceneBoundingRect().bottomRight(), QPointF(120, 120))
+            self.assertFalse(guide_visible())
+        finally:
+            QTest.keyRelease(self.view, Qt.Key.Key_Control)
+        self.assertTrue(guide_visible())
+
+    def test_text_side_resize_paints_each_image_edge_on_first_contact(self):
+        self.view.object_snap = True
+        image_data = replace(self.data, x=123.2, y=200, payload=dict(self.data.payload, width=80.1))
+        self.view.scene().set_document(BoardDocument([image_data]))
+        base = BoardDocument.from_dict(board_data()).objects[0]
+        data = replace(base, x=0, y=0, payload=dict(base.payload, text='Text', width=80, height=100))
+        label = self.view.scene().insert(data)
+        self.view.scene().clearSelection()
+        label.setSelected(True)
+        QApplication.processEvents()
+
+        def painted_guide(x):
+            QApplication.processEvents()
+            pixel = self.target.mapTo(self.view, self.view.mapFromScene(QPointF(x, 150)))
+            frame = self.view.screen().grabWindow(int(self.view.winId()))
+            image = frame.toImage()
+            physical = pixel * frame.devicePixelRatio()
+            colors = [image.pixelColor(physical + QPoint(dx, 0)) for dx in range(-2, 3)]
+            return any(color.blue() > color.red() > color.green() for color in colors)
+
+        start = self.begin(QPointF(80, 50))
+        for x, other_x in ((123.2, 203.3), (203.3, 123.2), (123.2, 203.3)):
+            with self.subTest(edge=x):
+                QTest.mouseMove(self.target, start + QPoint(round(x) - 82, 0))
+                self.assertAlmostEqual(label.sceneBoundingRect().right(), x, delta=0.02)
+                self.assertTrue(painted_guide(x), repr(self.view.guides))
+                self.assertFalse(painted_guide(other_x))
+        QTest.keyPress(self.view, Qt.Key.Key_Control)
+        try:
+            self.assertFalse(painted_guide(123.2))
+        finally:
+            QTest.keyRelease(self.view, Qt.Key.Key_Control)
+        self.assertTrue(painted_guide(123.2))
+
     def test_vertical_shift_lock_and_release(self):
         start = self.begin(QPointF(30, 20))
         QTest.mouseMove(self.target, start + QPoint(20, 35))

@@ -88,6 +88,10 @@ class _Candidate:
             return [QLineF(*segment) for segment in segments]
         return [QLineF(y1, x1, y2, x2) for x1, y1, x2, y2 in segments]
 
+    def resize_guides(self, bounds: QRectF, axis: int) -> list[QLineF]:
+        horizontal = axis == 0
+        return self.guides(_project(bounds, horizontal).across, 0, horizontal)
+
 
 def _project(rect: QRectF, horizontal: bool) -> _Projection:
     x = _Span(rect.left(), rect.right())
@@ -159,15 +163,24 @@ def _choose(
     tolerance: float,
     grid_step: float | None,
     pair_index=None,
+    resize_side=None,
+    delta_limits=(-float("inf"), float("inf")),
+    prefer_objects=False,
 ) -> _Candidate:
-    candidates = _object_candidates(moving, neighbors, pair_index, tolerance)
+    candidates = _object_candidates(moving, neighbors, pair_index, tolerance, resize_side)
     if grid_step is not None:
-        start = moving.along.start
-        grid_delta = round(start / grid_step) * grid_step - start
-        candidates = chain((_Candidate(grid_delta, 2),), candidates)
+        edges = (moving.along.start, moving.along.end)
+        if resize_side is not None:
+            edges = (edges[resize_side],)
+        candidates = chain(
+            (_Candidate(round(edge / grid_step) * grid_step - edge, 2) for edge in edges),
+            candidates,
+        )
     return min(
-        (candidate for candidate in candidates if abs(candidate.delta) <= tolerance),
+        (candidate for candidate in candidates
+         if abs(candidate.delta) <= tolerance and delta_limits[0] <= candidate.delta <= delta_limits[1]),
         key=lambda candidate: (
+            prefer_objects and candidate.priority == 2,
             abs(candidate.delta),
             candidate.priority,
             candidate.delta,
@@ -223,6 +236,16 @@ class SnapIndex:
     def snap(self, moving, scale, grid, objects, grid_step=None, locked_axis=None):
         return _snap_axes(moving, scale, grid, grid_step,
                           [(index.neighbors if objects else [], index) for index in self.axes], locked_axis)
+
+    def snap_resize_edge(self, bounds, axis, side, scale, grid_step, objects, size_limits):
+        """Find a reachable target for one moving edge of a resizable frame."""
+        moving = _project(bounds, axis == 0)
+        size = moving.along.end - moving.along.start
+        low, high = (limit - size for limit in size_limits)
+        limits = (low, high) if side else (-high, -low)
+        index = self.axes[axis]
+        return _choose(moving, index.neighbors if objects else [], SCREEN_TOLERANCE / scale,
+                       grid_step, index, resize_side=side, delta_limits=limits, prefer_objects=True)
 
     def snap_resize(self, moving, corner, scale, grid, objects, grid_step,
                     factor_limits=(-float('inf'), float('inf'))):
@@ -288,7 +311,7 @@ def snap(
     """Snap a scene bounding rectangle, using a positive scene-to-screen zoom factor.
 
     Pass the union of the selected objects for a group drag and omit them from
-    neighbors. Grid snapping uses the top-left corner of the moving bounds.
+    neighbors. Grid snapping considers both edges of the moving bounds on each axis.
     """
     others = [neighbor.normalized() for neighbor in neighbors] if objects else []
     projections = [([_project(other, horizontal) for other in others], None)

@@ -4,6 +4,10 @@
 
 - [Актуальная проверка](#current-verification)
 - История проверок
+  - 25.11.2026
+    - [Розовая направляющая при изменении размера текста](#text-resize-guide-priority-20261125)
+    - [Привязки рамки текста и граней при перемещении](#text-resize-and-drag-snapping-20261125)
+    - [Вставка локального изображения из буфера обмена](#clipboard-local-image-20261125)
   - 24.11.2026
     - [План тестирования 1.0.0](#release-test-plan-20261124)
     - [Windows EXE 1.0.0-alpha](#alpha-exe-20261124)
@@ -67,6 +71,27 @@
     - [Первая версия доски](#архив-проверка-первой-версии-от-19-ноября-2026-года)
 
 <a id="current-verification"></a>
+## Направляющая по дробным границам изображения — 25 ноября 2026 года
+
+Тест `tests.test_gesture_snapping.GestureSnappingTests.test_text_side_resize_paints_each_image_edge_on_first_contact` до исправления подтвердил, что текстовая рамка притягивалась к границам растрового изображения по X = 123,2 и X = 203,3, но список направляющих оставался пустым. Qt округляет ширину текстовой раскладки до шага 1/64 единицы сцены. После исправления тест проверяет пиксели уже отрисованного окна при переходе с левой границы изображения на правую и обратно без захвата изображения. Также проверены исчезновение предыдущей линии, отключение направляющей по Ctrl и её восстановление при неподвижном указателе.
+
+Команда `.\.venv\Scripts\python.exe -m unittest tests.test_gesture_snapping.GestureSnappingTests.test_text_side_resize_paints_each_image_edge_on_first_contact` прошла с `QT_QPA_PLATFORM=windows` при обычном масштабе и с `QT_SCALE_FACTOR=1.25`. Команда `.\.venv\Scripts\python.exe -m unittest discover` с `QT_QPA_PLATFORM=offscreen` выполнила 203 теста. Прошли 202, один тест нативного окна Windows 11 пропущен в Qt offscreen. Команда `git -c core.safecrlf=false diff --check` завершилась без ошибок.
+
+<a id="text-resize-guide-priority-20261125"></a>
+## Розовая направляющая при изменении размера текста — 25 ноября 2026 года
+
+В PowerShell с `$env:QT_QPA_PLATFORM='offscreen'` тест `tests.test_gesture_snapping.GestureSnappingTests.test_text_corner_shows_object_guide_with_grid_enabled` до правки воспроизвёл победу сетки и отсутствие объектной привязки. После правки команда `.\.venv\Scripts\python.exe -m unittest tests.test_gesture_snapping tests.test_snapping` прошла 30 тестов. Новый тест проверяет отрисованный цвет направляющей, привязку второй оси к сетке и скрытие и восстановление линии по Ctrl при неподвижном указателе.
+
+Команда `.\.venv\Scripts\python.exe -m unittest discover` выполнила 202 теста. Прошёл 201, один тест нативного окна Windows 11 пропущен в Qt offscreen. Команда `git -c core.safecrlf=false diff --check` завершилась без ошибок. Ручная проверка в окне Windows не проводилась.
+
+<a id="text-resize-and-drag-snapping-20261125"></a>
+## Привязки рамки текста и граней при перемещении — 25 ноября 2026 года
+
+В PowerShell с `$env:QT_QPA_PLATFORM='offscreen'` три новых теста из `tests.test_gesture_snapping` до исправления воспроизвели пропущенные привязки. После исправления команда `.\.venv\Scripts\python.exe -m unittest tests.test_gesture_snapping tests.test_snapping` прошла все 29 тестов. Проверены правые и нижние грани изображений, текста, штрихов и общей рамки группы, четыре угловых маркера текста, боковая привязка к удалённому объекту и переключение Ctrl без движения указателя.
+
+Команда `.\.venv\Scripts\python.exe -m unittest discover` выполнила 201 тест. Прошли 200, один тест нативного окна Windows 11 пропущен в Qt offscreen. Команда `git -c core.safecrlf=false diff --check` завершилась без ошибок. Ручная проверка в окне Windows не проводилась.
+
+<a id="clipboard-local-image-20261125"></a>
 ## Вставка локального изображения из буфера обмена — 25 ноября 2026 года
 
 В PowerShell с `$env:QT_QPA_PLATFORM='offscreen'` команда `.\.venv\Scripts\python.exe -m unittest tests.test_revision_interactions.RevisionInteractionsTest.test_paste_local_image_file_from_urls_or_text` до исправления воспроизвела вставку текста в двух сценариях. После исправления команда `.\.venv\Scripts\python.exe -m unittest discover` выполнила 198 тестов. Прошли 197, один тест нативного окна Windows 11 пропущен при Qt offscreen. Проверены вставка по ссылке на файл, по абсолютному пути с кавычками и без них, содержимое изображения и отмена вставки.

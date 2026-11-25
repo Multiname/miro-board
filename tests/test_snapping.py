@@ -23,9 +23,9 @@ class SnappingTests(unittest.TestCase):
         result = snap(moving, [], 1, grid=True, objects=False)
         self.assertEqual((result.dx, result.dy), (2, -3))
         result = snap(moving, [], 1, grid=True, objects=False, grid_step=10)
-        self.assertEqual((result.dx, result.dy), (2, -3))
+        self.assertEqual((result.dx, result.dy), (-1, -3))
         result = snap(moving, [], 1, grid=True, objects=False, grid_step=16)
-        self.assertEqual((result.dx, result.dy), (-2, 5))
+        self.assertEqual((result.dx, result.dy), (1, 5))
         result = snap(moving, [QRectF(17, 42, 13, 11)], 1, grid=False, objects=False)
         self.assertEqual((result.dx, result.dy, result.guides), (0, 0, []))
 

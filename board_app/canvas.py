@@ -844,6 +844,23 @@ class BoardView(QGraphicsView):
             mime.setText('\n'.join(texts))
         QApplication.clipboard().setMimeData(mime)
 
+    def _clipboard_image(self, mime):
+        image = QApplication.clipboard().image()
+        if not image.isNull():
+            return image
+
+        paths = [url.toLocalFile() for url in mime.urls() if url.isLocalFile()]
+        text = mime.text().strip()
+        if text.startswith('"') and text.endswith('"'):
+            text = text[1:-1]
+        if text and '\n' not in text and '\r' not in text and Path(text).is_absolute():
+            paths.append(text)
+        for path in paths:
+            image = QImageReader(path).read()
+            if not image.isNull():
+                break
+        return image
+
     def paste_clipboard(self):
         mime = QApplication.clipboard().mimeData()
         if mime is None:
@@ -875,22 +892,21 @@ class BoardView(QGraphicsView):
                 step = min(1, (MAX_BOARD_NUMBER - base_z) / max(1, len(source)))
                 objects = [replace(obj, id=str(uuid4()), x=obj.x + dx, y=obj.y + dy, z=base_z + index * step)
                            for index, obj in enumerate(source)]
-            elif mime.hasImage():
-                image = QApplication.clipboard().image()
-                if image.isNull():
-                    return
-                buffer = QBuffer()
-                buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-                if not image.save(buffer, 'PNG'):
-                    raise ValueError('Не удалось прочитать изображение из буфера.')
-                objects = [ObjectData('image', x=bounded(center.x() - image.width() / 2),
-                    y=bounded(center.y() - image.height() / 2), z=self.top_z(),
-                    payload=dict(data=bytes(buffer.data()), width=image.width(), height=image.height()))]
-            elif mime.hasText() and mime.text():
-                objects = [ObjectData('text', x=bounded(center.x()), y=bounded(center.y()), z=self.top_z(),
-                                     payload=dict(self.text_style, text=mime.text()))]
             else:
-                return
+                image = self._clipboard_image(mime)
+                if image.isNull():
+                    if not mime.hasText() or not mime.text():
+                        return
+                    objects = [ObjectData('text', x=bounded(center.x()), y=bounded(center.y()), z=self.top_z(),
+                                          payload=dict(self.text_style, text=mime.text()))]
+                else:
+                    buffer = QBuffer()
+                    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+                    if not image.save(buffer, 'PNG'):
+                        raise ValueError('Не удалось прочитать изображение из буфера.')
+                    objects = [ObjectData('image', x=bounded(center.x() - image.width() / 2),
+                        y=bounded(center.y() - image.height() / 2), z=self.top_z(),
+                        payload=dict(data=bytes(buffer.data()), width=image.width(), height=image.height()))]
             data = BoardDocument(objects).to_dict()
             if len(json.dumps(data).encode('utf-8')) > MAX_FILE_SIZE:
                 raise ValueError('Содержимое буфера слишком велико.')

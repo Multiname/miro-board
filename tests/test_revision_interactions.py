@@ -1,7 +1,9 @@
 import unittest
 from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from PyQt6.QtCore import QPoint, QPointF, Qt
+from PyQt6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
 from PyQt6.QtGui import QImage
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
@@ -327,6 +329,30 @@ class RevisionInteractionsTest(unittest.TestCase):
         pasted = self.view.scene().selectedItems()[0]
         self.assertEqual(pasted.payload()['width'], 30)
         self.assertEqual(pasted.payload()['height'], 20)
+
+    def test_paste_local_image_file_from_urls_or_text(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'Снимок экрана.png'
+            image = QImage(30, 20, QImage.Format.Format_ARGB32)
+            image.fill(Qt.GlobalColor.red)
+            self.assertTrue(image.save(str(path)))
+
+            for clipboard_format in ('file_url', 'path', 'quoted_path'):
+                with self.subTest(clipboard_format=clipboard_format):
+                    mime = QMimeData()
+                    if clipboard_format == 'file_url':
+                        mime.setUrls([QUrl.fromLocalFile(str(path))])
+                    elif clipboard_format == 'quoted_path':
+                        mime.setText(f'"{path}"')
+                    else:
+                        mime.setText(str(path))
+                    self.app.clipboard().setMimeData(mime)
+                    self.key(Qt.Key.Key_V)
+                    objects = self.view.scene().document().objects
+                    self.assertEqual([obj.kind for obj in objects], ['image'])
+                    self.assertEqual(QImage.fromData(objects[0].payload['data']), image)
+                    self.view.undo()
+                    self.assertEqual(self.view.scene().document().objects, [])
 
     def test_copy_preserves_stacking_for_objects_on_the_same_layer(self):
         objects = BoardDocument.from_dict(board_data()).objects
